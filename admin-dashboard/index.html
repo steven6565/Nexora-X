@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nexora X — Admin Console</title>
+  <style>
+    :root { --bg:#050806; --card:#0B130E; --border:#1D3326; --glow:rgba(34,255,102,.35); --accent:#22FF66; --text:#F0FFF5; --muted:#7FA68E; --danger:#FF4D5A; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); }
+    .wrap { max-width:960px; margin:0 auto; padding:24px; }
+    header { display:flex; align-items:center; justify-content:space-between; margin-bottom:20px; }
+    .brand { display:flex; align-items:center; gap:10px; }
+    .badge { padding:3px 9px; border-radius:99px; font-size:11px; border:1px solid var(--glow); color:var(--accent); background:rgba(34,255,102,.12); }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:14px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px; }
+    .card.glow { border-color:var(--glow); }
+    label { display:block; font-size:12px; color:var(--muted); margin-top:10px; margin-bottom:4px; }
+    input, textarea { width:100%; padding:9px 11px; border-radius:8px; border:1px solid var(--border); background:#060B08; color:var(--text); }
+    button { margin-top:12px; padding:9px 14px; border:0; border-radius:8px; font-weight:700; cursor:pointer; background:var(--accent); color:#021A0A; }
+    pre { background:#060B08; border:1px solid var(--border); border-radius:8px; padding:10px; font-size:12px; overflow:auto; color:#9DFFBF; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <span style="font-size:22px;font-weight:800;letter-spacing:2px;">NEXORA X</span>
+        <span class="badge">ADMIN CONSOLE</span>
+      </div>
+      <span id="status" class="badge">Local Template</span>
+    </header>
+    <div class="grid">
+      <section class="card glow">
+        <h3>Remote Config &amp; Maintenance</h3>
+        <label>Companion API URL</label>
+        <input id="apiUrl" placeholder="https://your-backend.example.com" />
+        <label>Admin API Token (never commit)</label>
+        <input id="token" type="password" placeholder="ADMIN_API_TOKEN" />
+        <label>Minimum Supported Version</label>
+        <input id="minVer" value="1.0.0" />
+        <label>Latest Release Tag</label>
+        <input id="tag" value="v1.0.0-beta.1" />
+        <label>Announcement Banner</label>
+        <textarea id="announcement" rows="3" placeholder="Optional announcement message..."></textarea>
+        <label><input id="maint" type="checkbox" style="width:auto;margin-right:6px;" /> Enable Maintenance Mode</label>
+        <button onclick="saveConfig()">Generate JSON / Push</button>
+      </section>
+      <section class="card">
+        <h3>Remote Config Preview</h3>
+        <pre id="preview"></pre>
+        <p style="font-size:12px;color:var(--muted);">
+          Deploy Firebase rules from <code>firebase/</code> and configure Google/Email Auth in Firebase Console to enable live multi-user sync.
+        </p>
+      </section>
+    </div>
+  </div>
+  <script>
+    function currentObj() {
+      return {
+        maintenanceMode: document.getElementById('maint').checked,
+        minSupportedVersion: document.getElementById('minVer').value.trim(),
+        latestTag: document.getElementById('tag').value.trim(),
+        announcement: document.getElementById('announcement').value.trim()
+      };
+    }
+    function render() {
+      document.getElementById('preview').textContent = JSON.stringify(currentObj(), null, 2);
+    }
+    async function saveConfig() {
+      render();
+      const base = document.getElementById('apiUrl').value.trim().replace(/\/$/, '');
+      const tok = document.getElementById('token').value.trim();
+      const st = document.getElementById('status');
+      if (!base) { st.textContent = 'Preview Updated'; return; }
+      try {
+        const res = await fetch(base + '/api/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-admin-token': tok },
+          body: JSON.stringify(currentObj())
+        });
+        st.textContent = res.ok ? 'Published' : 'HTTP ' + res.status;
+      } catch (e) {
+        st.textContent = 'Network Error';
+      }
+    }
+    document.querySelectorAll('input,textarea').forEach(el => el.addEventListener('input', render));
+    render();
+  </script>
+</body>
+</html>

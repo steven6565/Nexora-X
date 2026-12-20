@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.NexoraX" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#050806</item>
+        <item name="android:navigationBarColor">#050806</item>
+        <item name="android:windowBackground">#050806</item>
+    </style>
+</resources>

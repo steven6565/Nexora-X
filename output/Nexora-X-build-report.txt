@@ -1,0 +1,28 @@
+NEXORA X v1.0.0 — BUILD & VERIFICATION REPORT
+==============================================
+App Name:        Nexora X
+Package ID:      com.nexora.x
+Version:         1.0.0 (versionCode 1)
+Min SDK:         29 (Android 10)
+Target SDK:      34 (Android 14)
+Build ABI:       arm64-v8a
+Build Host:      Android Termux (aarch64) — Gradle 8.9, AGP 8.5.2, Kotlin 1.9.24
+                 (Note: Built on Termux Android runtime, not Google Colab;
+                  scripts/Nexora_X_Colab_Build.ipynb & GitHub Actions included.)
+
+APK Verification:
+- Path:          output/Nexora-X.apk (copied to /storage/emulated/0/Download/Nexora-X.apk)
+- SHA-256:       c529cc929b67b3c1e627c051a1dee99d1f633d4b5d4517fdc98d9210730913f2
+- Signature:     APK Signature Scheme v2 — VERIFIED (CN=Android Debug, RSA 2048)
+- Cert SHA-256:  b4db4d125d18a0b80c3f4a9e032798eb6cfb524afbec02272d394a611b3ddd30
+
+Tests & Lint:
+- Unit Tests:    6 passed, 0 failed, 0 errors, 0 skipped (:core:test)
+- Android Lint:  0 error(s), 41 warning(s) (:app:lintDebug)
+- Runtime Note:  No Android emulator was available inside Termux to execute UI tests.
+
+Deliverables:
+- output/Nexora-X.apk
+- output/Nexora-X-source.zip
+- output/Nexora-X-backend.zip
+- output/Nexora-X-build-report.txt

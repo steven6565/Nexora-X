@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">Nexora X</string>
+    <string name="app_tagline">Private Operations. Native Control.</string>
+    <string name="channel_automation">Automation &amp; Reminders</string>
+    <string name="channel_updates">App Updates</string>
+</resources>

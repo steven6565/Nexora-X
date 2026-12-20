@@ -1,0 +1,14 @@
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+*.keystore
+*.jks
+google-services.json
+output/*.apk
+output/*.zip
+.env
+node_modules/
+__pycache__/

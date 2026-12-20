@@ -1,0 +1,13 @@
+<resources>
+    <style name="Theme.NexoraX" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#050806</item>
+        <item name="android:navigationBarColor">#050806</item>
+        <item name="android:windowBackground">#050806</item>
+    </style>
+
+    <style name="Theme.NexoraX.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#050806</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_nexora_logo</item>
+        <item name="postSplashScreenTheme">@style/Theme.NexoraX</item>
+    </style>
+</resources>

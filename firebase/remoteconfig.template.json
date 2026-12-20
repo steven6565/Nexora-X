@@ -1,0 +1,20 @@
+{
+  "parameters": {
+    "maintenance_mode": {
+      "defaultValue": { "value": "false" },
+      "description": "Blocks app usage with a maintenance banner when true"
+    },
+    "min_supported_version": {
+      "defaultValue": { "value": "1.0.0" },
+      "description": "Minimum allowed Nexora X app version"
+    },
+    "latest_release_tag": {
+      "defaultValue": { "value": "v1.0.0-beta.1" },
+      "description": "Latest recommended release tag"
+    },
+    "announcement_banner": {
+      "defaultValue": { "value": "" },
+      "description": "Optional announcement displayed inside Nexora X"
+    }
+  }
+}
