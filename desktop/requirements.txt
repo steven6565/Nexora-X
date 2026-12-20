@@ -1,0 +1,5 @@
+customtkinter>=5.2.2
+psutil>=6.0.0
+requests>=2.32.0
+PySocks>=1.7.1
+Pillow>=10.4.0

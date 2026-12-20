@@ -1,0 +1,93 @@
+name: Build Nexora X Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    tags: [ 'v*-win*' ]
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r desktop/requirements.txt pyinstaller
+
+      - name: Generate Windows ICO from brand logo
+        shell: pwsh
+        run: |
+          python -c "from PIL import Image; import os; os.makedirs('desktop/assets', exist_ok=True); img = Image.open('resources/nexora-x-logo.png').convert('RGBA'); img.save('desktop/assets/nexora-x-logo.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+
+      - name: Run desktop unit tests
+        run: python -m unittest discover -s desktop/tests -v
+
+      - name: Build standalone Windows EXE with PyInstaller
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed `
+            --name Nexora-X-Desktop-v1.3.0 `
+            --icon desktop/assets/nexora-x-logo.ico `
+            --add-data "desktop/assets;assets" `
+            --collect-all customtkinter `
+            desktop/nexora_desktop.py
+
+      - name: Verify PE header, hash & write report
+        shell: pwsh
+        run: |
+          $exe = "dist\Nexora-X-Desktop-v1.3.0.exe"
+          if (-not (Test-Path $exe)) { throw "EXE not produced!" }
+          $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $exe))
+          if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "Invalid PE MZ header!" }
+          $size = (Get-Item $exe).Length
+          $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
+          "$hash  Nexora-X-Desktop-v1.3.0.exe" | Out-File -Encoding ascii "dist\Nexora-X-Desktop-v1.3.0-SHA256.txt"
+          @"
+          NEXORA X DESKTOP v1.3.0 — WINDOWS EXE BUILD REPORT
+          ===================================================
+          File:     Nexora-X-Desktop-v1.3.0.exe
+          Size:     $size bytes
+          PE Magic: MZ (verified)
+          SHA-256:  $hash
+          Runner:   GitHub Actions windows-latest (Python 3.12 + PyInstaller onefile)
+          Tests:    desktop/tests unittest suite PASSED
+          "@ | Out-File -Encoding ascii "dist\Nexora-X-Desktop-v1.3.0-test-report.txt"
+          Get-Content "dist\Nexora-X-Desktop-v1.3.0-test-report.txt"
+
+      - name: Publish / attach assets to GitHub pre-release v1.3.0-win-beta.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = "v1.3.0-win-beta.1"
+          $notes = @'
+          ## Nexora X Desktop v1.3.0-win-beta.1
+
+          Standalone Windows executable (`.exe`) built natively on `windows-latest` via PyInstaller.
+
+          ### Features
+          - Deep OLED `#000000` / `#00FF66` Operations Overview Dashboard (live CPU/RAM via `psutil` & Health Score)
+          - SQLite Browser Profile Manager launching isolated Chrome/Edge windows (`--user-data-dir`) with **5+5 Tiling**
+          - Fail-Closed Proxy Control Center (`HTTP`/`HTTPS`/`SOCKS5`, bulk import, zero direct fallback)
+          - Device Compatibility Lab (transparent `NexoraQA/1.3` viewport presets)
+          - Built-In `127.0.0.1` Loopback Request QA Server & HTTP Checker
+          - Automation & Local Backup Lab with workflow logs
+
+          **Note:** Verify checksum against `Nexora-X-Desktop-v1.3.0-SHA256.txt`.
+          '@
+          $notes | Out-File -Encoding utf8 "dist\release_notes.md"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --prerelease --title "Nexora X Desktop v1.3.0-win-beta.1 (Windows EXE)" --notes-file "dist\release_notes.md"
+          }
+          gh release upload $tag "dist\Nexora-X-Desktop-v1.3.0.exe" "dist\Nexora-X-Desktop-v1.3.0-SHA256.txt" "dist\Nexora-X-Desktop-v1.3.0-test-report.txt" --clobber
