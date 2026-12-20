@@ -116,7 +116,7 @@ fun AnimatedSplashOverlay() {
             Spacer(Modifier.height(18.dp))
             Text("NEXORA X", color = c.textPrimary, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 4.sp)
             Spacer(Modifier.height(6.dp))
-            Text("PRIVATE OPERATIONS • v1.1.0", color = c.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+            Text("PRIVATE OPERATIONS • v1.2.0", color = c.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
         }
     }
 }
@@ -139,7 +139,6 @@ fun DashboardScreen(
     val prefs by vm.prefs.collectAsState()
     val trackersBlocked by vm.trackersBlockedCount.collectAsState()
     val keystoreReady by vm.keystoreReady.collectAsState()
-    val caps by vm.engineCapabilities.collectAsState()
 
     val runningCount = profiles.count { it.status == "RUNNING" }
     val liveProxies = proxies.count { it.status == "LIVE" }

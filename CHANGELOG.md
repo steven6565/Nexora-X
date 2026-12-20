@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.2.0-beta.1 — 2026-12-20
+- **Critical Browser Fixes:**
+  - Introduced accurate 7-state session lifecycle: `INITIALIZING`, `LOADING`, `CONNECTED`, `COMPLETED`, `TIMEOUT`, `FAILED`, `STOPPED` (never shows completed/live before `onPageFinished`).
+  - Added 25s navigation timeout watchdog, controlled exponential backoff retries (capped at 3 attempts), strict SSL rejection (`handler.cancel()`), `MIXED_CONTENT_NEVER_ALLOW`, `onRenderProcessGone` crash recovery overlay, and `#000000` WebView background to prevent blank white screens.
+- **New Task Manager:** Saved target URL, task name, tab count dialog (1–10), concurrent cap, duration, rate-limited refresh interval (≥5s), max iterations, preset selector, mandatory target authorization confirmation, Start/Pause/Resume/Stop, live progress + real OK/FAIL counters, history, and exportable text report.
+- **Simultaneous Browser Workspace Upgrade:** Synchronized refresh signal, Stop All, individual Pause/Resume/Expand/Close/Refresh, and **collapsible Live Diagnostics panel directly beneath every browser tile** (Session ID, preset vs actual engine, UA, OS, viewport/DPR, Canvas hash, WebGL, timezone/language, HTTP status, load ms, RAM MB, cookie isolation, last refresh, duration, Copy button).
+- Bumped `versionCode = 3`, `versionName = "1.2.0"` with preserved signing certificate for seamless upgrade over v1.0.0 / v1.1.0.
+
 ## v1.1.0-beta.1 — 2026-12-20
 - **Critical Startup Crash Hardening:**
   - Removed blocking main-thread `ProfileStore.getInstance()`, `KeystoreCrypto.generateKey()`, `DataStore.first()`, and `/proc` reads from `NexoraViewModel` init; moved all startup probes to `Dispatchers.IO` with safe `runCatching` guards and `SharedPreferences` fallback.

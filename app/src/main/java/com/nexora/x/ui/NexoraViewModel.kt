@@ -18,6 +18,7 @@ import com.nexora.x.core.HealthScoreInput
 import com.nexora.x.core.HealthScoreResult
 import com.nexora.x.core.ProxyParser
 import com.nexora.x.core.ProxyProtocol
+import com.nexora.x.core.TaskRunConfig
 import com.nexora.x.core.UrlSafety
 import com.nexora.x.core.WorkspaceLayout
 import com.nexora.x.database.ActivityEventEntity
@@ -44,6 +45,7 @@ import com.nexora.x.updater.GitHubUpdater
 import com.nexora.x.updater.ReleaseInfo
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -76,6 +78,29 @@ data class UpdateState(
     val release: ReleaseInfo? = null,
     val downloadedApk: File? = null,
     val message: String = ""
+)
+
+data class TaskHistoryRecord(
+    val id: Long = System.currentTimeMillis(),
+    val taskName: String,
+    val targetUrl: String,
+    val tabCount: Int,
+    val iterationsDone: Int,
+    val successCount: Int,
+    val failCount: Int,
+    val status: String,
+    val finishedAt: Long = System.currentTimeMillis()
+)
+
+data class TaskRuntimeState(
+    val config: TaskRunConfig = TaskRunConfig(),
+    val running: Boolean = false,
+    val paused: Boolean = false,
+    val iteration: Int = 0,
+    val elapsedSeconds: Int = 0,
+    val successCount: Int = 0,
+    val failCount: Int = 0,
+    val statusLabel: String = "IDLE"
 )
 
 class NexoraViewModel(app: Application) : AndroidViewModel(app) {
@@ -210,6 +235,24 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     private val _bootReady = MutableStateFlow(false)
     val bootReady: StateFlow<Boolean> = _bootReady.asStateFlow()
 
+    // Task Manager & Synchronized Workspace state (v1.2.0)
+    private val _taskState = MutableStateFlow(TaskRuntimeState())
+    val taskState: StateFlow<TaskRuntimeState> = _taskState.asStateFlow()
+
+    private val _taskHistory = MutableStateFlow<List<TaskHistoryRecord>>(emptyList())
+    val taskHistory: StateFlow<List<TaskHistoryRecord>> = _taskHistory.asStateFlow()
+
+    private val _syncRefreshSignal = MutableStateFlow(0L)
+    val syncRefreshSignal: StateFlow<Long> = _syncRefreshSignal.asStateFlow()
+
+    private val _workspacePresetId = MutableStateFlow("android_mobile")
+    val workspacePresetId: StateFlow<String> = _workspacePresetId.asStateFlow()
+
+    private val _savedTargetUrl = MutableStateFlow("https://example.com")
+    val savedTargetUrl: StateFlow<String> = _savedTargetUrl.asStateFlow()
+
+    private var taskJob: Job? = null
+
     val healthScore: StateFlow<HealthScoreResult> = combine(
         profiles, proxies, prefs, metrics, _keystoreReady
     ) { profList, proxList, pref, m, ks ->
@@ -256,6 +299,10 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             _prefs.value = loadedPrefs
+            _savedTargetUrl.value = fallbackPrefs.getString("saved_target_url", "https://example.com") ?: "https://example.com"
+            _taskState.value = _taskState.value.copy(
+                config = _taskState.value.config.copy(targetUrl = _savedTargetUrl.value)
+            )
             _lastCrash.value = SystemMetricsMonitor.readLastCrashReport(ctx)
             _backups.value = runCatching { BackupManager.listBackups(ctx) }.getOrDefault(emptyList())
             _keystoreReady.value = runCatching { KeystoreCrypto.isAvailable() }.getOrDefault(false)
@@ -277,8 +324,192 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        taskJob?.cancel()
         WebsiteQaTester.stopLocalTestServer()
         super.onCleared()
+    }
+
+    // ---- Task Manager & Synchronized Browser Control (v1.2.0) ----
+    fun saveTargetUrl(url: String) {
+        val clean = normalizeUrl(url)
+        _savedTargetUrl.value = clean
+        _taskState.value = _taskState.value.copy(config = _taskState.value.config.copy(targetUrl = clean))
+        fallbackPrefs.edit().putString("saved_target_url", clean).apply()
+        showBanner("Target URL saved")
+    }
+
+    fun setWorkspacePreset(presetId: String) {
+        _workspacePresetId.value = presetId
+    }
+
+    fun triggerSyncRefresh() {
+        _syncRefreshSignal.value = System.currentTimeMillis()
+    }
+
+    fun stopAllSessions() {
+        viewModelScope.launch(safeHandler) {
+            val open = _openProfileIds.value
+            _openProfileIds.value = emptyList()
+            _focusedProfileId.value = null
+            withContext(Dispatchers.IO) {
+                open.forEach { id -> db.profileDao().updateStatus(id, "STOPPED") }
+            }
+            stopTaskRun()
+            showBanner("All browser sessions stopped")
+        }
+    }
+
+    fun recordTileNavigationOutcome(success: Boolean, url: String) {
+        val cur = _taskState.value
+        if (cur.running) {
+            _taskState.value = cur.copy(
+                successCount = cur.successCount + if (success) 1 else 0,
+                failCount = cur.failCount + if (success) 0 else 1
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            logActivity("Browser", "${if (success) "OK" else "FAIL"} $url", if (success) "OK" else "WARN")
+        }
+    }
+
+    fun startTaskRun(rawConfig: TaskRunConfig) {
+        val cfg = rawConfig.sanitized()
+        if (!cfg.authorizedConfirmed) {
+            showBanner("Confirm you own or are authorized to test this target URL.")
+            return
+        }
+        saveTargetUrl(cfg.targetUrl)
+        _workspacePresetId.value = cfg.presetId
+
+        taskJob?.cancel()
+        taskJob = viewModelScope.launch(safeHandler) {
+            // Ensure enough isolated browser profiles exist for the requested tab count
+            val existing = withContext(Dispatchers.IO) { db.profileDao().getAll() }.toMutableList()
+            while (existing.size < cfg.tabCount) {
+                val idx = existing.size + 1
+                val entity = BrowserProfileEntity(
+                    name = "QA Tab $idx",
+                    webProfileKey = "nx_qa_${UUID.randomUUID().toString().take(8)}",
+                    groupName = "QA Task",
+                    tags = "task",
+                    homeUrl = cfg.targetUrl,
+                    lastUrl = cfg.targetUrl,
+                    status = "RUNNING"
+                )
+                val id = withContext(Dispatchers.IO) { db.profileDao().insert(entity) }
+                existing.add(entity.copy(id = id))
+            }
+
+            val selected = existing.take(cfg.tabCount)
+            withContext(Dispatchers.IO) {
+                selected.forEach { p ->
+                    db.profileDao().updateLastUrl(p.id, cfg.targetUrl)
+                    db.profileDao().updateStatus(p.id, "RUNNING")
+                }
+            }
+
+            _openProfileIds.value = selected.map { it.id }
+            _focusedProfileId.value = null
+            _workspaceLayout.value = when {
+                cfg.tabCount >= 7 -> WorkspaceLayout.TEN
+                cfg.tabCount >= 5 -> WorkspaceLayout.SIX
+                cfg.tabCount >= 3 -> WorkspaceLayout.QUAD
+                cfg.tabCount == 2 -> WorkspaceLayout.DUAL
+                else -> WorkspaceLayout.SINGLE
+            }
+
+            _taskState.value = TaskRuntimeState(
+                config = cfg,
+                running = true,
+                paused = false,
+                iteration = 0,
+                elapsedSeconds = 0,
+                successCount = 0,
+                failCount = 0,
+                statusLabel = "RUNNING"
+            )
+            withContext(Dispatchers.IO) {
+                logActivity("TaskManager", "Started '${cfg.taskName}' (${cfg.tabCount} tabs -> ${cfg.targetUrl})", "OK")
+            }
+
+            val startWall = System.currentTimeMillis()
+            var iter = 0
+            while (iter < cfg.maxIterations) {
+                val elapsedSec = ((System.currentTimeMillis() - startWall) / 1000L).toInt()
+                if (elapsedSec >= cfg.durationSeconds) break
+
+                while (_taskState.value.paused && _taskState.value.running) {
+                    delay(400L)
+                }
+                if (!_taskState.value.running) break
+
+                iter++
+                _taskState.value = _taskState.value.copy(
+                    iteration = iter,
+                    elapsedSeconds = elapsedSec,
+                    statusLabel = "REFRESH $iter/${cfg.maxIterations}"
+                )
+                triggerSyncRefresh()
+
+                var waited = 0
+                while (waited < cfg.refreshIntervalSeconds && _taskState.value.running) {
+                    delay(1000L)
+                    if (!_taskState.value.paused) waited++
+                    _taskState.value = _taskState.value.copy(
+                        elapsedSeconds = ((System.currentTimeMillis() - startWall) / 1000L).toInt()
+                    )
+                }
+            }
+
+            val done = _taskState.value
+            val finalStatus = if (done.running) "COMPLETED" else "STOPPED"
+            _taskState.value = done.copy(running = false, paused = false, statusLabel = finalStatus)
+            _taskHistory.value = (listOf(
+                TaskHistoryRecord(
+                    taskName = cfg.taskName,
+                    targetUrl = cfg.targetUrl,
+                    tabCount = cfg.tabCount,
+                    iterationsDone = done.iteration,
+                    successCount = done.successCount,
+                    failCount = done.failCount,
+                    status = finalStatus
+                )
+            ) + _taskHistory.value).take(40)
+            showBanner("Task '${cfg.taskName}' $finalStatus (${done.successCount} ok / ${done.failCount} fail)")
+        }
+    }
+
+    fun pauseTaskRun() {
+        if (!_taskState.value.running) return
+        _taskState.value = _taskState.value.copy(paused = true, statusLabel = "PAUSED")
+    }
+
+    fun resumeTaskRun() {
+        if (!_taskState.value.running) return
+        _taskState.value = _taskState.value.copy(paused = false, statusLabel = "RUNNING")
+    }
+
+    fun stopTaskRun() {
+        taskJob?.cancel()
+        val cur = _taskState.value
+        if (cur.running) {
+            _taskState.value = cur.copy(running = false, paused = false, statusLabel = "STOPPED")
+        }
+    }
+
+    fun exportTaskReport(): String {
+        val sb = StringBuilder("Nexora X v1.2.0 Task Manager Report\n===================================\n")
+        val cur = _taskState.value
+        sb.append("Active/Last Task: ${cur.config.taskName} (${cur.statusLabel})\n")
+        sb.append("Target URL: ${cur.config.targetUrl}\n")
+        sb.append("Tabs: ${cur.config.tabCount} | Iterations: ${cur.iteration}/${cur.config.maxIterations}\n")
+        sb.append("Verified Loads: ${cur.successCount} OK / ${cur.failCount} FAIL\n\nHistory:\n")
+        _taskHistory.value.forEach { h ->
+            sb.append("- [${h.status}] ${h.taskName} | ${h.tabCount} tabs | ${h.targetUrl} | OK:${h.successCount} FAIL:${h.failCount}\n")
+        }
+        val file = File(File(ctx.filesDir, "reports").apply { mkdirs() }, "nexora_task_report.txt")
+        file.writeText(sb.toString())
+        return file.absolutePath
     }
 
     fun showBanner(msg: String) {

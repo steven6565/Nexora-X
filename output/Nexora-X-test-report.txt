@@ -1,18 +1,18 @@
-NEXORA X v1.1.0 — AUTOMATED TEST & VERIFICATION REPORT
+NEXORA X v1.2.0 — AUTOMATED TEST & VERIFICATION REPORT
 ======================================================
 Executed Tests (PASS):
-- :core:test             -> 9 passed, 0 failed, 0 errors, 0 skipped
+- :core:test             -> 12 passed, 0 failed, 0 errors, 0 skipped
+  - com.nexora.x.core.BrowserLifecycleTests: 3 tests, 0 failures, 0 errors
   - com.nexora.x.core.CompatibilityAndUrlTests: 3 tests, 0 failures, 0 errors
   - com.nexora.x.core.CoreUnitTests: 6 tests, 0 failures, 0 errors
 - :app:testDebugUnitTest -> 2 passed, 0 failed, 0 errors, 0 skipped
   - com.nexora.x.StartupAndQaUnitTests: 2 tests, 0 failures, 0 errors
-- :app:lintDebug         -> 0 error(s), 27 warning(s)
-- :app:assembleDebug     -> SUCCESS (versionCode=2, versionName=1.1.0, package=com.nexora.x)
+- :app:lintDebug         -> 0 error(s), 31 warning(s)
+- :app:assembleDebug     -> SUCCESS (versionCode=3, versionName=1.2.0, package=com.nexora.x)
 - apksigner verify       -> VERIFIED (APK Signature Scheme v2, preserved cert b4db4d125d18a0b80c3f4a9e032798eb6cfb524afbec02272d394a611b3ddd30)
 
 NOT EXECUTED (No Android emulator/adb in Termux runtime):
-- Fresh APK installation on physical Android 15 OnePlus device
-- Cold/repeated startup runtime verification & Logcat capture
-- Interactive UI navigation, rotation, keyboard resize, low-memory kill tests
-- Upgrade-in-place over v1.0.0 on physical device
-Note: Automated API 34 emulator CI workflow added at .github/workflows/emulator-test.yml.
+- Multi-tab live WebView rendering & rotation on physical Android 15 device
+- Simultaneous refresh rate-limiting against live network pages in emulator
+- Upgrade-in-place install over v1.1.0 on physical device
+Note: GitHub Actions API 34 emulator workflow is included at .github/workflows/emulator-test.yml.
