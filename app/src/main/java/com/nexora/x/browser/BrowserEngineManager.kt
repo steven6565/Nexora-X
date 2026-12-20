@@ -1,5 +1,6 @@
 package com.nexora.x.browser
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebStorage
@@ -14,18 +15,17 @@ import java.io.File
 import java.util.concurrent.Executor
 
 data class EngineCapabilities(
-    val webViewPackage: String,
-    val webViewVersion: String,
-    val multiProfileSupported: Boolean,
-    val proxyOverrideSupported: Boolean,
-    val activeProfileCount: Int,
-    val proxyStatusNote: String
+    val webViewPackage: String = "Checking…",
+    val webViewVersion: String = "—",
+    val multiProfileSupported: Boolean = false,
+    val proxyOverrideSupported: Boolean = false,
+    val activeProfileCount: Int = 1,
+    val proxyStatusNote: String = "WebView engine check deferred until needed for fast, crash-free startup."
 )
 
 /**
- * Manages real Android WebView capabilities:
- * - Genuine multi-profile cookie/storage isolation via androidx.webkit.ProfileStore when supported
- * - Process-wide fail-closed proxy override via ProxyController (explicitly documented as shared across in-process tiles)
+ * Manages real Android WebView capabilities without initializing Chromium during app cold startup.
+ * Every WebViewFeature call is explicitly guarded before invoking ProfileStore or ProxyController.
  */
 object BrowserEngineManager {
 
@@ -34,7 +34,11 @@ object BrowserEngineManager {
     @Volatile
     private var currentProxyLabel: String? = null
 
-    fun inspectCapabilities(context: Context): EngineCapabilities {
+    /**
+     * Lightweight check safe for background startup: does NOT call ProfileStore.getInstance(),
+     * preventing premature Chromium native process initialization on Android 15 / OEM devices.
+     */
+    fun inspectCapabilitiesSafe(context: Context): EngineCapabilities {
         val pkg = runCatching { WebViewCompat.getCurrentWebViewPackage(context) }.getOrNull()
         val multiProfile = runCatching {
             WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
@@ -43,75 +47,70 @@ object BrowserEngineManager {
             WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
         }.getOrDefault(false)
 
-        val profileCount = if (multiProfile) {
-            runCatching { ProfileStore.getInstance().allProfileNames.size }.getOrDefault(1)
-        } else 1
-
         val proxyNote = if (proxyOverride) {
             "ProxyController supported (process-wide active proxy; HTTP/HTTPS full, SOCKS5 auth limited by Chromium WebView)"
         } else {
-            "ProxyController unavailable on this WebView version — OkHttp proxy tests still work independently"
+            "ProxyController unavailable on this WebView version — OkHttp proxy tests still run independently"
         }
 
         return EngineCapabilities(
-            webViewPackage = pkg?.packageName ?: "Unknown",
+            webViewPackage = pkg?.packageName ?: "Android System WebView",
             webViewVersion = pkg?.versionName ?: "Unavailable",
             multiProfileSupported = multiProfile,
             proxyOverrideSupported = proxyOverride,
-            activeProfileCount = profileCount,
+            activeProfileCount = if (multiProfile) 1 else 1,
             proxyStatusNote = proxyNote
         )
     }
 
+    @SuppressLint("RequiresFeature")
     fun applyProfileIsolation(webView: WebView, profileKey: String): Boolean {
-        val supported = runCatching {
-            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
-        }.getOrDefault(false)
-        if (!supported) return false
-
         return runCatching {
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return@runCatching false
             val cleanKey = profileKey.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)
             WebViewCompat.setProfile(webView, cleanKey)
             true
         }.getOrDefault(false)
     }
 
+    @SuppressLint("RequiresFeature")
     fun cookieManagerFor(profileKey: String): CookieManager {
-        val supported = runCatching {
-            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
-        }.getOrDefault(false)
-        return if (supported) {
-            runCatching {
+        return runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                 val cleanKey = profileKey.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)
                 ProfileStore.getInstance().getOrCreateProfile(cleanKey).cookieManager
-            }.getOrElse { CookieManager.getInstance() }
-        } else {
-            CookieManager.getInstance()
-        }
+            } else {
+                CookieManager.getInstance()
+            }
+        }.getOrElse { CookieManager.getInstance() }
     }
 
+    @SuppressLint("RequiresFeature")
     fun clearProfileCookiesAndStorage(profileKey: String, onDone: () -> Unit = {}) {
-        val supported = runCatching {
-            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
-        }.getOrDefault(false)
-
-        if (supported) {
-            runCatching {
-                val cleanKey = profileKey.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)
-                val profile = ProfileStore.getInstance().getProfile(cleanKey)
-                profile?.webStorage?.deleteAllData()
-                profile?.cookieManager?.removeAllCookies {
+        val clearedViaMulti = runCatching {
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return@runCatching false
+            val cleanKey = profileKey.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)
+            val profile = ProfileStore.getInstance().getProfile(cleanKey)
+            if (profile != null) {
+                profile.webStorage.deleteAllData()
+                profile.cookieManager.removeAllCookies {
                     profile.cookieManager.flush()
                     onDone()
                 }
-                if (profile == null) onDone()
-                return
+            } else {
+                onDone()
             }
-        }
-        WebStorage.getInstance().deleteAllData()
-        CookieManager.getInstance().removeAllCookies {
-            CookieManager.getInstance().flush()
-            onDone()
+            true
+        }.getOrDefault(false)
+
+        if (!clearedViaMulti) {
+            runCatching {
+                WebStorage.getInstance().deleteAllData()
+                CookieManager.getInstance().removeAllCookies {
+                    CookieManager.getInstance().flush()
+                    onDone()
+                }
+            }.onFailure { onDone() }
         }
     }
 
@@ -121,6 +120,7 @@ object BrowserEngineManager {
         }.getOrDefault("")
     }
 
+    @SuppressLint("RequiresFeature")
     fun applyProxyOverride(
         proxy: ProxyEntity?,
         failClosed: Boolean,
@@ -159,11 +159,8 @@ object BrowserEngineManager {
         val rule = "$scheme://${proxy.host}:${proxy.port}"
 
         runCatching {
-            val builder = ProxyConfig.Builder()
-                .addProxyRule(rule)
-            if (!failClosed) {
-                builder.addDirect()
-            }
+            val builder = ProxyConfig.Builder().addProxyRule(rule)
+            if (!failClosed) builder.addDirect()
             ProxyController.getInstance().setProxyOverride(builder.build(), mainExecutor) {
                 currentProxyLabel = rule
                 onResult(true, "WebView routed via $rule" + if (failClosed) " (no direct fallback)" else "")
@@ -181,14 +178,16 @@ object BrowserEngineManager {
             if (file.isFile) return file.length()
             return file.listFiles()?.sumOf { dirSize(it) } ?: 0L
         }
-        return dirSize(context.filesDir) + dirSize(context.cacheDir) + dirSize(context.getDir("webview", Context.MODE_PRIVATE))
+        return runCatching {
+            dirSize(context.filesDir) + dirSize(context.cacheDir) + dirSize(context.getDir("webview", Context.MODE_PRIVATE))
+        }.getOrDefault(0L)
     }
 
     fun formatBytes(bytes: Long): String {
         if (bytes < 1024) return "$bytes B"
         val kb = bytes / 1024.0
-        if (kb < 1024) return String.format("%.1f KB", kb)
+        if (kb < 1024) return String.format(java.util.Locale.US, "%.1f KB", kb)
         val mb = kb / 1024.0
-        return String.format("%.2f MB", mb)
+        return String.format(java.util.Locale.US, "%.2f MB", mb)
     }
 }

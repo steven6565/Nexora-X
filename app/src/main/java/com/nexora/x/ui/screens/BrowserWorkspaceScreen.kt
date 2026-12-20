@@ -310,7 +310,6 @@ private fun RealBrowserTile(
     modifier: Modifier = Modifier
 ) {
     val c = NexoraTheme.colors
-    val ctx = LocalContext.current
 
     var urlText by remember(profile.id) { mutableStateOf(profile.lastUrl.ifBlank { profile.homeUrl }) }
     var pageTitle by remember(profile.id) { mutableStateOf(profile.name) }

@@ -402,8 +402,12 @@ fun PerformanceScreen(vm: NexoraViewModel) {
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 NexoraCard(modifier = Modifier.weight(1f)) {
+                    Text("Startup Time", color = c.textMuted, fontSize = 10.sp)
+                    Text(if (metrics.startupLatencyMs > 0) "${metrics.startupLatencyMs} ms" else "—", color = c.accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+                NexoraCard(modifier = Modifier.weight(1f)) {
                     Text("Last Page Load", color = c.textMuted, fontSize = 10.sp)
-                    Text(if (metrics.lastPageLoadMs > 0) "${metrics.lastPageLoadMs} ms" else "—", color = c.accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(if (metrics.lastPageLoadMs > 0) "${metrics.lastPageLoadMs} ms" else "—", color = c.info, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 }
                 NexoraCard(modifier = Modifier.weight(1f)) {
                     Text("Proxy Success", color = c.textMuted, fontSize = 10.sp)
@@ -454,17 +458,29 @@ fun SettingsScreen(vm: NexoraViewModel) {
             Text("Nexora X v${BuildConfig.VERSION_NAME} • Package ${BuildConfig.APPLICATION_ID}", color = c.textSecondary, fontSize = 11.sp)
         }
 
-        // Theme
+        // Theme & Accessibility
         item {
             NexoraCard {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column {
-                        Text("Dark Obsidian Theme", color = c.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Switch between Neon Dark and Clean Light theme", color = c.textMuted, fontSize = 11.sp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Deep OLED Dark Theme", color = c.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Switch between pure OLED black and Light theme", color = c.textMuted, fontSize = 11.sp)
                     }
                     Switch(
                         checked = prefs.darkTheme,
                         onCheckedChange = { vm.toggleDarkTheme() },
+                        colors = SwitchDefaults.colors(checkedThumbColor = c.bg, checkedTrackColor = c.accent)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Reduced Motion", color = c.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Minimize transitions and splash duration", color = c.textMuted, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = prefs.reducedMotion,
+                        onCheckedChange = { vm.setReducedMotion(it) },
                         colors = SwitchDefaults.colors(checkedThumbColor = c.bg, checkedTrackColor = c.accent)
                     )
                 }

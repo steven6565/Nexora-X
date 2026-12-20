@@ -34,7 +34,7 @@ object PrivacyDiagnostics {
         @Suppress("DEPRECATION")
         wm.defaultDisplay.getRealMetrics(dm)
 
-        val engine = BrowserEngineManager.inspectCapabilities(context)
+        val engine = BrowserEngineManager.inspectCapabilitiesSafe(context)
         val tz = TimeZone.getDefault()
         val locale = Locale.getDefault()
 

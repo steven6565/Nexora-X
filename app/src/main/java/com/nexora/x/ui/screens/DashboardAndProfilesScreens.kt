@@ -116,7 +116,7 @@ fun AnimatedSplashOverlay() {
             Spacer(Modifier.height(18.dp))
             Text("NEXORA X", color = c.textPrimary, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 4.sp)
             Spacer(Modifier.height(6.dp))
-            Text("PRIVATE OPERATIONS • v1.0.0", color = c.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+            Text("PRIVATE OPERATIONS • v1.1.0", color = c.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
         }
     }
 }
@@ -138,6 +138,8 @@ fun DashboardScreen(
     val activities by vm.activities.collectAsState()
     val prefs by vm.prefs.collectAsState()
     val trackersBlocked by vm.trackersBlockedCount.collectAsState()
+    val keystoreReady by vm.keystoreReady.collectAsState()
+    val caps by vm.engineCapabilities.collectAsState()
 
     val runningCount = profiles.count { it.status == "RUNNING" }
     val liveProxies = proxies.count { it.status == "LIVE" }
@@ -165,8 +167,8 @@ fun DashboardScreen(
                     )
                 }
                 StatusPill(
-                    text = if (vm.keystoreReady) "AES-256" else "STD",
-                    color = if (vm.keystoreReady) c.accent else c.warning
+                    text = if (keystoreReady) "AES-256" else "STD",
+                    color = if (keystoreReady) c.accent else c.warning
                 )
             }
         }
@@ -185,7 +187,7 @@ fun DashboardScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 kpis.chunked(cols).forEach { rowItems ->
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        rowItems.forEachIndexed { idx, (triple, icon) ->
+                        rowItems.forEachIndexed { _, (triple, icon) ->
                             val spark = when (triple.first) {
                                 "App CPU" -> cpuHist
                                 "RAM Used" -> ramHist
@@ -225,7 +227,7 @@ fun DashboardScreen(
                     }
                     QuickActionsCard(
                         modifier = Modifier.weight(1f),
-                        keystoreReady = vm.keystoreReady,
+                        keystoreReady = keystoreReady,
                         httpsOnly = prefs.httpsOnly,
                         trackersBlocked = trackersBlocked,
                         onToggleHttps = { vm.setHttpsOnly(it) },
@@ -245,7 +247,7 @@ fun DashboardScreen(
                         GlobalOperationsMap(proxies = proxies)
                     }
                     QuickActionsCard(
-                        keystoreReady = vm.keystoreReady,
+                        keystoreReady = keystoreReady,
                         httpsOnly = prefs.httpsOnly,
                         trackersBlocked = trackersBlocked,
                         onToggleHttps = { vm.setHttpsOnly(it) },
@@ -486,6 +488,7 @@ fun ProfilesScreen(
     val proxies by vm.proxies.collectAsState()
     val bookmarks by vm.bookmarks.collectAsState()
     val history by vm.browserHistory.collectAsState()
+    val caps by vm.engineCapabilities.collectAsState()
 
     var showDialog by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<BrowserProfileEntity?>(null) }
@@ -512,9 +515,9 @@ fun ProfilesScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Browser Profiles", color = c.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        if (vm.engineCapabilities.multiProfileSupported) "Genuine WebView ProfileStore isolation active"
+                        if (caps.multiProfileSupported) "Genuine WebView ProfileStore isolation active"
                         else "Standard WebView isolation fallback",
-                        color = if (vm.engineCapabilities.multiProfileSupported) c.accentSoft else c.warning,
+                        color = if (caps.multiProfileSupported) c.accentSoft else c.warning,
                         fontSize = 11.sp
                     )
                 }

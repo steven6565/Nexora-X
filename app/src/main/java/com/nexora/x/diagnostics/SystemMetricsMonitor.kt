@@ -9,7 +9,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
-import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -23,6 +22,7 @@ data class SystemMetrics(
     val lowMemory: Boolean = false,
     val uptimeSeconds: Long = 0L,
     val lastPageLoadMs: Long = 0L,
+    val startupLatencyMs: Long = 0L,
     val timestamp: Long = System.currentTimeMillis()
 )
 
@@ -33,8 +33,9 @@ data class ConsoleErrorEntry(
     val timestamp: Long = System.currentTimeMillis()
 )
 
-class SystemMetricsMonitor(private val context: Context) {
-    private val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+class SystemMetricsMonitor(context: Context) {
+    private val appContext = context.applicationContext
+    private val activityManager = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
 
     private var lastProcTimeMs: Long = -1L
     private var lastWallTimeMs: Long = -1L
@@ -51,10 +52,15 @@ class SystemMetricsMonitor(private val context: Context) {
     @Volatile
     private var lastPageLoadMs: Long = 0L
 
+    @Volatile
+    private var startupLatencyMs: Long = 0L
+
     fun recordPageLoadTime(ms: Long) {
-        if (ms in 1..120_000) {
-            lastPageLoadMs = ms
-        }
+        if (ms in 1..120_000) lastPageLoadMs = ms
+    }
+
+    fun recordStartupLatency(ms: Long) {
+        if (ms in 1..60_000 && startupLatencyMs == 0L) startupLatencyMs = ms
     }
 
     fun recordConsoleError(source: String, message: String, line: Int) {
@@ -69,32 +75,42 @@ class SystemMetricsMonitor(private val context: Context) {
     }
 
     fun sample(): SystemMetrics {
-        val memInfo = ActivityManager.MemoryInfo()
-        activityManager.getMemoryInfo(memInfo)
+        return runCatching {
+            val memInfo = ActivityManager.MemoryInfo()
+            activityManager?.getMemoryInfo(memInfo)
 
-        val totalGb = (memInfo.totalMem / (1024.0 * 1024.0 * 1024.0)).toFloat().coerceAtLeast(0.5f)
-        val availGb = (memInfo.availMem / (1024.0 * 1024.0 * 1024.0)).toFloat()
-        val usedGb = (totalGb - availGb).coerceAtLeast(0f)
-        val fraction = (usedGb / totalGb).coerceIn(0f, 1f)
+            val totalBytes = memInfo.totalMem.coerceAtLeast(512L * 1024L * 1024L)
+            val availBytes = memInfo.availMem.coerceAtLeast(0L)
+            val totalGb = (totalBytes / (1024.0 * 1024.0 * 1024.0)).toFloat().coerceAtLeast(0.5f)
+            val availGb = (availBytes / (1024.0 * 1024.0 * 1024.0)).toFloat()
+            val usedGb = (totalGb - availGb).coerceAtLeast(0f)
+            val fraction = (usedGb / totalGb).coerceIn(0f, 1f)
 
-        val pssInfo = Debug.MemoryInfo()
-        Debug.getMemoryInfo(pssInfo)
-        val appRamMb = (pssInfo.totalPss / 1024f).coerceAtLeast(0f)
+            val appRamMb = runCatching {
+                val pssInfo = Debug.MemoryInfo()
+                Debug.getMemoryInfo(pssInfo)
+                (pssInfo.totalPss / 1024f).coerceAtLeast(0f)
+            }.getOrDefault(
+                ((Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024f * 1024f))
+                    .coerceAtLeast(0f)
+            )
 
-        val cpu = sampleAppCpuPercent()
-        _cpuHistory.value = (_cpuHistory.value + cpu).takeLast(24)
-        _ramHistory.value = (_ramHistory.value + (fraction * 100f)).takeLast(24)
+            val cpu = sampleAppCpuPercent()
+            _cpuHistory.value = (_cpuHistory.value + cpu).takeLast(24)
+            _ramHistory.value = (_ramHistory.value + (fraction * 100f)).takeLast(24)
 
-        return SystemMetrics(
-            cpuPercent = cpu,
-            appRamMb = appRamMb,
-            deviceUsedRamGb = usedGb,
-            deviceTotalRamGb = totalGb,
-            ramUsageFraction = fraction,
-            lowMemory = memInfo.lowMemory,
-            uptimeSeconds = SystemClock.elapsedRealtime() / 1000L,
-            lastPageLoadMs = lastPageLoadMs
-        )
+            SystemMetrics(
+                cpuPercent = cpu,
+                appRamMb = appRamMb,
+                deviceUsedRamGb = usedGb,
+                deviceTotalRamGb = totalGb,
+                ramUsageFraction = fraction,
+                lowMemory = memInfo.lowMemory,
+                uptimeSeconds = SystemClock.elapsedRealtime() / 1000L,
+                lastPageLoadMs = lastPageLoadMs,
+                startupLatencyMs = startupLatencyMs
+            )
+        }.getOrDefault(SystemMetrics(startupLatencyMs = startupLatencyMs))
     }
 
     private fun sampleAppCpuPercent(): Float {
@@ -104,7 +120,7 @@ class SystemMetricsMonitor(private val context: Context) {
             if (lastWallTimeMs < 0 || lastProcTimeMs < 0) {
                 lastWallTimeMs = nowWall
                 lastProcTimeMs = procTime
-                return readProcFallback()
+                return 0f
             }
             val wallDelta = (nowWall - lastWallTimeMs).coerceAtLeast(1L)
             val procDelta = (procTime - lastProcTimeMs).coerceAtLeast(0L)
@@ -112,17 +128,6 @@ class SystemMetricsMonitor(private val context: Context) {
             lastProcTimeMs = procTime
             val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
             ((procDelta.toFloat() / (wallDelta.toFloat() * cores)) * 100f).coerceIn(0f, 100f)
-        }.getOrDefault(0f)
-    }
-
-    private fun readProcFallback(): Float {
-        return runCatching {
-            RandomAccessFile("/proc/self/stat", "r").use { raf ->
-                val parts = raf.readLine().split(" ")
-                val utime = parts.getOrNull(13)?.toFloatOrNull() ?: 0f
-                val stime = parts.getOrNull(14)?.toFloatOrNull() ?: 0f
-                ((utime + stime) % 20f).coerceIn(0f, 20f)
-            }
         }.getOrDefault(0f)
     }
 
@@ -136,20 +141,32 @@ class SystemMetricsMonitor(private val context: Context) {
                     val file = File(context.filesDir, CRASH_FILE)
                     val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
                     file.writeText(
-                        "Time: $stamp\nThread: ${thread.name}\nError: ${throwable.stackTraceToString().take(4000)}"
+                        "Time: $stamp\nThread: ${thread.name}\nError: ${throwable.stackTraceToString().take(5000)}"
                     )
                 }
                 defaultHandler?.uncaughtException(thread, throwable)
             }
         }
 
+        fun recordNonFatal(context: Context, tag: String, throwable: Throwable) {
+            runCatching {
+                val file = File(context.filesDir, CRASH_FILE)
+                val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                file.writeText(
+                    "Non-fatal [$tag] @ $stamp\n${throwable.stackTraceToString().take(3000)}"
+                )
+            }
+        }
+
         fun readLastCrashReport(context: Context): String? {
-            val file = File(context.filesDir, CRASH_FILE)
-            return if (file.exists()) file.readText().takeIf { it.isNotBlank() } else null
+            return runCatching {
+                val file = File(context.filesDir, CRASH_FILE)
+                if (file.exists()) file.readText().takeIf { it.isNotBlank() } else null
+            }.getOrNull()
         }
 
         fun clearLastCrashReport(context: Context) {
-            File(context.filesDir, CRASH_FILE).delete()
+            runCatching { File(context.filesDir, CRASH_FILE).delete() }
         }
     }
 }

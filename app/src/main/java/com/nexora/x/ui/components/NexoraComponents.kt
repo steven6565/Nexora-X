@@ -52,15 +52,18 @@ fun NexoraCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val c = NexoraTheme.colors
-    val shape = RoundedCornerShape(14.dp)
-    val bgBrush = Brush.verticalGradient(
-        listOf(c.cardElevated, c.card)
+    val shape = RoundedCornerShape(16.dp)
+    val bgBrush = Brush.linearGradient(
+        listOf(
+            c.cardElevated.copy(alpha = if (c.isDark) 0.94f else 1f),
+            c.card.copy(alpha = if (c.isDark) 0.90f else 1f)
+        )
     )
     val borderColor = if (glow) c.borderGlow else c.border
     val mod = modifier
         .clip(shape)
         .background(bgBrush)
-        .border(if (glow) 1.2.dp else 1.dp, borderColor, shape)
+        .border(if (glow) 1.2.dp else 0.9.dp, borderColor, shape)
         .let { if (onClick != null) it.clickable { onClick() } else it }
         .padding(padding)
     Column(modifier = mod, content = content)
@@ -74,8 +77,9 @@ fun NexoraLogoMark(size: Dp = 36.dp) {
         val h = this.size.height
         val cx = w / 2f
         val cy = h / 2f
-        val r = minOf(w, h) * 0.44f
-        val hex = Path().apply {
+        val outerR = minOf(w, h) * 0.45f
+        val innerR = minOf(w, h) * 0.37f
+        fun hexPath(r: Float) = Path().apply {
             for (i in 0 until 6) {
                 val angle = Math.toRadians((60 * i - 90).toDouble())
                 val x = cx + (r * cos(angle)).toFloat()
@@ -84,19 +88,37 @@ fun NexoraLogoMark(size: Dp = 36.dp) {
             }
             close()
         }
-        drawPath(hex, color = c.accentDim)
-        drawPath(hex, color = c.accent, style = Stroke(width = w * 0.065f))
+        drawCircle(c.accent.copy(alpha = 0.14f), radius = outerR * 1.05f, center = Offset(cx, cy))
+        val outer = hexPath(outerR)
+        drawPath(outer, color = c.accentDim)
+        drawPath(outer, color = c.accent, style = Stroke(width = w * 0.062f))
+        drawPath(hexPath(innerR), color = c.accent.copy(alpha = 0.35f), style = Stroke(width = w * 0.022f))
 
         val nPath = Path().apply {
-            moveTo(w * 0.30f, h * 0.68f)
-            lineTo(w * 0.30f, h * 0.32f)
-            lineTo(w * 0.56f, h * 0.68f)
-            lineTo(w * 0.56f, h * 0.32f)
+            moveTo(w * 0.30f, h * 0.67f)
+            lineTo(w * 0.30f, h * 0.33f)
+            lineTo(w * 0.56f, h * 0.67f)
+            lineTo(w * 0.56f, h * 0.33f)
         }
-        drawPath(nPath, color = c.accentSoft, style = Stroke(width = w * 0.085f, cap = StrokeCap.Round))
-        drawLine(c.textPrimary, Offset(w * 0.63f, h * 0.37f), Offset(w * 0.74f, h * 0.63f), strokeWidth = w * 0.06f, cap = StrokeCap.Round)
-        drawLine(c.textPrimary, Offset(w * 0.74f, h * 0.37f), Offset(w * 0.63f, h * 0.63f), strokeWidth = w * 0.06f, cap = StrokeCap.Round)
+        drawPath(nPath, color = c.accentSoft, style = Stroke(width = w * 0.088f, cap = StrokeCap.Round))
+        drawLine(c.textPrimary, Offset(w * 0.63f, h * 0.38f), Offset(w * 0.74f, h * 0.62f), strokeWidth = w * 0.062f, cap = StrokeCap.Round)
+        drawLine(c.textPrimary, Offset(w * 0.74f, h * 0.38f), Offset(w * 0.63f, h * 0.62f), strokeWidth = w * 0.062f, cap = StrokeCap.Round)
     }
+}
+
+@Composable
+fun SkeletonBlock(
+    height: Dp = 14.dp,
+    modifier: Modifier = Modifier
+) {
+    val c = NexoraTheme.colors
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(RoundedCornerShape(6.dp))
+            .background(c.border.copy(alpha = 0.45f))
+    )
 }
 
 @Composable

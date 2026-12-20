@@ -1,12 +1,19 @@
 package com.nexora.x
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,8 +41,10 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Cookie
 import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Http
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Public
@@ -77,19 +86,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.ViewModelProvider
 import com.nexora.x.ui.NexoraViewModel
 import com.nexora.x.ui.components.NexoraLogoMark
 import com.nexora.x.ui.components.StatusPill
 import com.nexora.x.ui.screens.AnimatedSplashOverlay
 import com.nexora.x.ui.screens.AutomationLabScreen
 import com.nexora.x.ui.screens.BrowserWorkspaceScreen
+import com.nexora.x.ui.screens.CompatibilityLabScreen
 import com.nexora.x.ui.screens.CookiesStorageScreen
 import com.nexora.x.ui.screens.DashboardScreen
 import com.nexora.x.ui.screens.ExtensionsScreen
@@ -98,6 +110,7 @@ import com.nexora.x.ui.screens.PrivacyLabScreen
 import com.nexora.x.ui.screens.ProfilesScreen
 import com.nexora.x.ui.screens.ProxyCenterScreen
 import com.nexora.x.ui.screens.SettingsScreen
+import com.nexora.x.ui.screens.WebsiteQaScreen
 import com.nexora.x.ui.theme.NexoraTheme
 import com.nexora.x.ui.theme.NexoraXTheme
 import kotlinx.coroutines.delay
@@ -111,6 +124,8 @@ private val AllDestinations = listOf(
     NavDestination("proxies", "Proxies", Icons.Outlined.Public),
     NavDestination("workspace", "Workspace", Icons.Outlined.GridView),
     NavDestination("automation", "Automation", Icons.Outlined.AutoAwesome),
+    NavDestination("compat", "Compat Lab", Icons.Outlined.Devices),
+    NavDestination("qa", "Request QA", Icons.Outlined.Http),
     NavDestination("privacy", "Privacy Lab", Icons.Outlined.Security),
     NavDestination("cookies", "Cookies", Icons.Outlined.Cookie),
     NavDestination("extensions", "Extensions", Icons.Outlined.Extension),
@@ -122,11 +137,15 @@ private val BottomDestinations = AllDestinations.take(5)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        runCatching { enableEdgeToEdge() }
+
+        val vm = ViewModelProvider(
+            this,
+            ViewModelProvider.AndroidViewModelFactory.getInstance(application)
+        )[NexoraViewModel::class.java]
+
         setContent {
-            val vm: NexoraViewModel = viewModel()
             val prefs by vm.prefs.collectAsState()
             NexoraXTheme(darkTheme = prefs.darkTheme) {
                 NexoraAppShell(vm)
@@ -138,9 +157,14 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun NexoraAppShell(vm: NexoraViewModel) {
     val c = NexoraTheme.colors
+    val ctx = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val cfg = LocalConfiguration.current
     val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE
     val isWide = cfg.screenWidthDp >= 600
+
+    val prefs by vm.prefs.collectAsState()
+    val lastCrash by vm.lastCrash.collectAsState()
 
     var showSplash by rememberSaveable { mutableStateOf(true) }
     var currentRoute by rememberSaveable { mutableStateOf("dashboard") }
@@ -154,7 +178,7 @@ private fun NexoraAppShell(vm: NexoraViewModel) {
     val activities by vm.activities.collectAsState()
 
     LaunchedEffect(Unit) {
-        delay(1100L)
+        delay(if (prefs.reducedMotion) 250L else 850L)
         showSplash = false
     }
 
@@ -170,7 +194,7 @@ private fun NexoraAppShell(vm: NexoraViewModel) {
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = c.bgAlt,
-                modifier = Modifier.width(270.dp)
+                modifier = Modifier.width(276.dp)
             ) {
                 Column(
                     modifier = Modifier
@@ -180,16 +204,16 @@ private fun NexoraAppShell(vm: NexoraViewModel) {
                         .padding(14.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        NexoraLogoMark(size = 38.dp)
+                        NexoraLogoMark(size = 40.dp)
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("NEXORA X", color = c.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
-                                StatusPill(text = "v1.0", color = c.accent, dot = false)
+                                StatusPill(text = "v1.1", color = c.accent, dot = false)
                             }
-                            Text("Private Operations", color = c.textMuted, fontSize = 10.sp)
+                            Text("OLED Operations Suite", color = c.textMuted, fontSize = 10.sp)
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(14.dp))
                     AllDestinations.forEach { dest ->
                         val selected = currentRoute == dest.route
                         Row(
@@ -204,13 +228,14 @@ private fun NexoraAppShell(vm: NexoraViewModel) {
                                     shape = RoundedCornerShape(10.dp)
                                 )
                                 .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     currentRoute = dest.route
                                     scope.launch { drawerState.close() }
                                 }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(dest.icon, contentDescription = null, tint = if (selected) c.accent else c.textSecondary, modifier = Modifier.size(19.dp))
+                            Icon(dest.icon, contentDescription = null, tint = if (selected) c.accent else c.textSecondary, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(12.dp))
                             Text(
                                 dest.label,
@@ -220,9 +245,9 @@ private fun NexoraAppShell(vm: NexoraViewModel) {
                             )
                         }
                     }
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(16.dp))
                     Text(
-                        if (vm.firebaseStatus.configured) "● Firebase Connected" else "● Local Mode Active",
+                        if (vm.firebaseStatus.configured) "● Firebase Connected" else "● Offline-Ready Local Mode",
                         color = c.accentSoft,
                         fontSize = 10.sp,
                         modifier = Modifier.padding(horizontal = 12.dp)
@@ -252,7 +277,6 @@ private fun NexoraAppShell(vm: NexoraViewModel) {
                         Icon(Icons.Outlined.Menu, contentDescription = "Menu", tint = c.accent)
                     }
                     NexoraLogoMark(size = 26.dp)
-                    // Global search bar
                     Row(
                         modifier = Modifier
                             .weight(1f)
@@ -298,7 +322,10 @@ private fun NexoraAppShell(vm: NexoraViewModel) {
                             val selected = currentRoute == dest.route
                             NavigationBarItem(
                                 selected = selected,
-                                onClick = { currentRoute = dest.route },
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    currentRoute = dest.route
+                                },
                                 icon = { Icon(dest.icon, contentDescription = dest.label) },
                                 label = { Text(dest.label, fontSize = 10.sp, maxLines = 1) },
                                 colors = NavigationBarItemDefaults.colors(
@@ -336,17 +363,28 @@ private fun NexoraAppShell(vm: NexoraViewModel) {
                     }
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    when (currentRoute) {
-                        "dashboard" -> DashboardScreen(vm, searchQuery, isWide || isLandscape) { currentRoute = it }
-                        "profiles" -> ProfilesScreen(vm, searchQuery) { currentRoute = "workspace" }
-                        "proxies" -> ProxyCenterScreen(vm)
-                        "workspace" -> BrowserWorkspaceScreen(vm, isLandscape) { currentRoute = "profiles" }
-                        "automation" -> AutomationLabScreen(vm)
-                        "privacy" -> PrivacyLabScreen(vm)
-                        "cookies" -> CookiesStorageScreen(vm)
-                        "extensions" -> ExtensionsScreen(vm)
-                        "performance" -> PerformanceScreen(vm)
-                        "settings" -> SettingsScreen(vm)
+                    val animMs = if (prefs.reducedMotion) 0 else 180
+                    AnimatedContent(
+                        targetState = currentRoute,
+                        transitionSpec = {
+                            fadeIn(animationSpec = tween(animMs)) togetherWith fadeOut(animationSpec = tween(animMs))
+                        },
+                        label = "routeTransition"
+                    ) { route ->
+                        when (route) {
+                            "dashboard" -> DashboardScreen(vm, searchQuery, isWide || isLandscape) { currentRoute = it }
+                            "profiles" -> ProfilesScreen(vm, searchQuery) { currentRoute = "workspace" }
+                            "proxies" -> ProxyCenterScreen(vm)
+                            "workspace" -> BrowserWorkspaceScreen(vm, isLandscape) { currentRoute = "profiles" }
+                            "automation" -> AutomationLabScreen(vm)
+                            "compat" -> CompatibilityLabScreen(vm)
+                            "qa" -> WebsiteQaScreen(vm)
+                            "privacy" -> PrivacyLabScreen(vm)
+                            "cookies" -> CookiesStorageScreen(vm)
+                            "extensions" -> ExtensionsScreen(vm)
+                            "performance" -> PerformanceScreen(vm)
+                            "settings" -> SettingsScreen(vm)
+                        }
                     }
                 }
             }
@@ -360,6 +398,14 @@ private fun NexoraAppShell(vm: NexoraViewModel) {
             title = { Text("Notifications & Events", color = c.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!lastCrash.isNullOrBlank()) {
+                        Text("⚠ Crash diagnostic available", color = c.warning, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        TextButton(onClick = {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("Nexora X Crash Log", lastCrash))
+                            vm.showBanner("Crash report copied")
+                        }) { Text("Copy Crash Log", color = c.accent, fontSize = 11.sp) }
+                    }
                     if (activities.isEmpty()) {
                         Text("No notifications yet.", color = c.textMuted, fontSize = 12.sp)
                     } else {
@@ -375,7 +421,7 @@ private fun NexoraAppShell(vm: NexoraViewModel) {
         )
     }
 
-    AnimatedVisibility(visible = showSplash, exit = fadeOut()) {
+    AnimatedVisibility(visible = showSplash, exit = fadeOut(tween(if (prefs.reducedMotion) 0 else 280))) {
         AnimatedSplashOverlay()
     }
 }

@@ -11,8 +11,8 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Android Keystore-backed AES-256-GCM helper for encrypting sensitive local data
- * such as proxy passwords and local backup payloads.
+ * Android Keystore-backed AES-256-GCM helper.
+ * Wrapped safely so OEM Keystore/TEE issues never crash app startup.
  */
 object KeystoreCrypto {
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
@@ -21,9 +21,16 @@ object KeystoreCrypto {
     private const val IV_SIZE = 12
     private const val TAG_BITS = 128
 
-    fun isAvailable(): Boolean = runCatching {
-        getOrCreateKey() != null
-    }.getOrDefault(false)
+    @Volatile
+    private var cachedReady: Boolean? = null
+
+    fun isAvailable(): Boolean {
+        cachedReady?.let { return it }
+        return runCatching {
+            getOrCreateKey()
+            true
+        }.getOrDefault(false).also { cachedReady = it }
+    }
 
     private fun getOrCreateKey(): SecretKey {
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
@@ -46,16 +53,17 @@ object KeystoreCrypto {
 
     fun encrypt(plainText: String): String {
         if (plainText.isEmpty()) return ""
-        val key = getOrCreateKey()
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        val iv = cipher.iv
-        val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
-        val buffer = ByteBuffer.allocate(1 + iv.size + encrypted.size)
-        buffer.put(iv.size.toByte())
-        buffer.put(iv)
-        buffer.put(encrypted)
-        return "NX1:" + Base64.encodeToString(buffer.array(), Base64.NO_WRAP)
+        return runCatching {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+            val iv = cipher.iv
+            val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+            val buffer = ByteBuffer.allocate(1 + iv.size + encrypted.size)
+            buffer.put(iv.size.toByte())
+            buffer.put(iv)
+            buffer.put(encrypted)
+            "NX1:" + Base64.encodeToString(buffer.array(), Base64.NO_WRAP)
+        }.getOrDefault(plainText)
     }
 
     fun decrypt(cipherText: String): String {

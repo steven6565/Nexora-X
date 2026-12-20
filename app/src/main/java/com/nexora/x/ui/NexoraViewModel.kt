@@ -2,11 +2,13 @@ package com.nexora.x.ui
 
 import android.app.Application
 import android.content.Context
+import android.os.SystemClock
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.nexora.x.NexoraApplication
 import com.nexora.x.automation.AutomationScheduler
 import com.nexora.x.automation.BackupManager
 import com.nexora.x.browser.BrowserEngineManager
@@ -16,6 +18,7 @@ import com.nexora.x.core.HealthScoreInput
 import com.nexora.x.core.HealthScoreResult
 import com.nexora.x.core.ProxyParser
 import com.nexora.x.core.ProxyProtocol
+import com.nexora.x.core.UrlSafety
 import com.nexora.x.core.WorkspaceLayout
 import com.nexora.x.database.ActivityEventEntity
 import com.nexora.x.database.AutomationTaskEntity
@@ -34,9 +37,13 @@ import com.nexora.x.firebase.FirebaseBridge
 import com.nexora.x.firebase.FirebaseStatus
 import com.nexora.x.network.ProxyCheckResult
 import com.nexora.x.network.ProxyTester
+import com.nexora.x.qa.QaRequestResult
+import com.nexora.x.qa.WebsiteQaTester
 import com.nexora.x.security.KeystoreCrypto
 import com.nexora.x.updater.GitHubUpdater
 import com.nexora.x.updater.ReleaseInfo
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -46,6 +53,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
@@ -57,6 +65,7 @@ data class PrivacyPrefs(
     val trackerProtection: Boolean = true,
     val failClosedProxy: Boolean = true,
     val blockThirdPartyCookies: Boolean = true,
+    val reducedMotion: Boolean = false,
     val maxActiveBrowsers: Int = 4
 )
 
@@ -71,9 +80,18 @@ data class UpdateState(
 
 class NexoraViewModel(app: Application) : AndroidViewModel(app) {
 
-    private val ctx = app.applicationContext
-    private val db = NexoraDatabase.getInstance(ctx)
+    private val ctx: Context = app.applicationContext
+    private val db by lazy { NexoraDatabase.getInstance(ctx) }
     val metricsMonitor = SystemMetricsMonitor(ctx)
+
+    private val safeHandler = CoroutineExceptionHandler { _, throwable ->
+        SystemMetricsMonitor.recordNonFatal(ctx, "ViewModel", throwable)
+        _statusBanner.value = "Recovered from error: ${throwable.message?.take(80) ?: "unknown"}"
+    }
+
+    private val fallbackPrefs by lazy {
+        ctx.getSharedPreferences("nexora_fallback_prefs", Context.MODE_PRIVATE)
+    }
 
     // DataStore keys
     private val kDarkTheme = booleanPreferencesKey("dark_theme")
@@ -81,37 +99,56 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     private val kTracker = booleanPreferencesKey("tracker_protection")
     private val kFailClosed = booleanPreferencesKey("fail_closed_proxy")
     private val kBlock3p = booleanPreferencesKey("block_3p_cookies")
+    private val kReducedMotion = booleanPreferencesKey("reduced_motion")
 
-    // Database StateFlows
+    // Database StateFlows (safe lazy emission)
     val profiles: StateFlow<List<BrowserProfileEntity>> =
-        db.profileDao().observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        runCatching { db.profileDao().observeAll() }
+            .getOrDefault(MutableStateFlow(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val proxies: StateFlow<List<ProxyEntity>> =
-        db.proxyDao().observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        runCatching { db.proxyDao().observeAll() }
+            .getOrDefault(MutableStateFlow(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val proxyHistory: StateFlow<List<ProxyHistoryEntity>> =
-        db.proxyDao().observeHistory().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        runCatching { db.proxyDao().observeHistory() }
+            .getOrDefault(MutableStateFlow(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val bookmarks: StateFlow<List<BookmarkEntity>> =
-        db.browserDataDao().observeBookmarks().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        runCatching { db.browserDataDao().observeBookmarks() }
+            .getOrDefault(MutableStateFlow(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val browserHistory: StateFlow<List<HistoryEntryEntity>> =
-        db.browserDataDao().observeHistory().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        runCatching { db.browserDataDao().observeHistory() }
+            .getOrDefault(MutableStateFlow(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val automationTasks: StateFlow<List<AutomationTaskEntity>> =
-        db.automationDao().observeTasks().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        runCatching { db.automationDao().observeTasks() }
+            .getOrDefault(MutableStateFlow(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val workflowLogs: StateFlow<List<WorkflowLogEntity>> =
-        db.automationDao().observeLogs().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        runCatching { db.automationDao().observeLogs() }
+            .getOrDefault(MutableStateFlow(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val extensions: StateFlow<List<ExtensionEntity>> =
-        db.extensionDao().observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        runCatching { db.extensionDao().observeAll() }
+            .getOrDefault(MutableStateFlow(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val activities: StateFlow<List<ActivityEventEntity>> =
-        db.activityDao().observeRecent().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        runCatching { db.activityDao().observeRecent() }
+            .getOrDefault(MutableStateFlow(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Live system metrics & diagnostics
-    private val _metrics = MutableStateFlow(metricsMonitor.sample())
+    // Live system metrics (initialized safely with zero blocking disk/TEE I/O on Main thread)
+    private val _metrics = MutableStateFlow(SystemMetrics())
     val metrics: StateFlow<SystemMetrics> = _metrics.asStateFlow()
 
     val cpuHistory: StateFlow<List<Float>> = metricsMonitor.cpuHistory
@@ -143,22 +180,39 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     private val _statusBanner = MutableStateFlow("")
     val statusBanner: StateFlow<String> = _statusBanner.asStateFlow()
 
-    private val _backups = MutableStateFlow<List<File>>(BackupManager.listBackups(ctx))
+    private val _backups = MutableStateFlow<List<File>>(emptyList())
     val backups: StateFlow<List<File>> = _backups.asStateFlow()
 
     private val _updateState = MutableStateFlow(UpdateState())
     val updateState: StateFlow<UpdateState> = _updateState.asStateFlow()
 
-    private val _lastCrash = MutableStateFlow(SystemMetricsMonitor.readLastCrashReport(ctx))
+    private val _lastCrash = MutableStateFlow<String?>(null)
     val lastCrash: StateFlow<String?> = _lastCrash.asStateFlow()
 
-    val engineCapabilities: EngineCapabilities = BrowserEngineManager.inspectCapabilities(ctx)
-    val firebaseStatus: FirebaseStatus = FirebaseBridge.detect(ctx)
-    val keystoreReady: Boolean = KeystoreCrypto.isAvailable()
+    private val _engineCapabilities = MutableStateFlow(EngineCapabilities())
+    val engineCapabilities: StateFlow<EngineCapabilities> = _engineCapabilities.asStateFlow()
+
+    private val _keystoreReady = MutableStateFlow(false)
+    val keystoreReady: StateFlow<Boolean> = _keystoreReady.asStateFlow()
+
+    val firebaseStatus: FirebaseStatus = FirebaseBridge.detect()
+
+    // Website Request QA Tester state
+    private val _localQaUrl = MutableStateFlow<String?>(null)
+    val localQaUrl: StateFlow<String?> = _localQaUrl.asStateFlow()
+
+    private val _qaResults = MutableStateFlow<List<QaRequestResult>>(emptyList())
+    val qaResults: StateFlow<List<QaRequestResult>> = _qaResults.asStateFlow()
+
+    private val _qaTesting = MutableStateFlow(false)
+    val qaTesting: StateFlow<Boolean> = _qaTesting.asStateFlow()
+
+    private val _bootReady = MutableStateFlow(false)
+    val bootReady: StateFlow<Boolean> = _bootReady.asStateFlow()
 
     val healthScore: StateFlow<HealthScoreResult> = combine(
-        profiles, proxies, prefs, metrics
-    ) { profList, proxList, pref, m ->
+        profiles, proxies, prefs, metrics, _keystoreReady
+    ) { profList, proxList, pref, m, ks ->
         HealthScoreCalculator.compute(
             HealthScoreInput(
                 totalProfiles = profList.size,
@@ -167,33 +221,64 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
                 httpsOnlyEnabled = pref.httpsOnly,
                 trackerProtectionEnabled = pref.trackerProtection,
                 failClosedProxyEnabled = pref.failClosedProxy,
-                encryptionReady = keystoreReady,
+                encryptionReady = ks,
                 ramUsageFraction = m.ramUsageFraction
             )
         )
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
-        HealthScoreCalculator.compute(HealthScoreInput(0, 0, 0, true, true, true, keystoreReady, 0.3f))
+        HealthScoreCalculator.compute(HealthScoreInput(0, 0, 0, true, true, true, true, 0.3f))
     )
 
     init {
-        viewModelScope.launch {
-            val saved = ctx.nexoraPrefs.data.first()
-            _prefs.value = PrivacyPrefs(
-                darkTheme = saved[kDarkTheme] ?: true,
-                httpsOnly = saved[kHttpsOnly] ?: true,
-                trackerProtection = saved[kTracker] ?: true,
-                failClosedProxy = saved[kFailClosed] ?: true,
-                blockThirdPartyCookies = saved[kBlock3p] ?: true
-            )
-        }
-        viewModelScope.launch {
+        // Defer ALL disk, Keystore, DataStore, and WebView capability checks to Dispatchers.IO
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            // Load preferences safely (DataStore with SharedPreferences fallback)
+            val loadedPrefs = runCatching {
+                val saved = ctx.nexoraPrefs.data.first()
+                PrivacyPrefs(
+                    darkTheme = saved[kDarkTheme] ?: true,
+                    httpsOnly = saved[kHttpsOnly] ?: true,
+                    trackerProtection = saved[kTracker] ?: true,
+                    failClosedProxy = saved[kFailClosed] ?: true,
+                    blockThirdPartyCookies = saved[kBlock3p] ?: true,
+                    reducedMotion = saved[kReducedMotion] ?: false
+                )
+            }.getOrElse {
+                PrivacyPrefs(
+                    darkTheme = fallbackPrefs.getBoolean("dark_theme", true),
+                    httpsOnly = fallbackPrefs.getBoolean("https_only", true),
+                    trackerProtection = fallbackPrefs.getBoolean("tracker_protection", true),
+                    failClosedProxy = fallbackPrefs.getBoolean("fail_closed_proxy", true),
+                    blockThirdPartyCookies = fallbackPrefs.getBoolean("block_3p_cookies", true),
+                    reducedMotion = fallbackPrefs.getBoolean("reduced_motion", false)
+                )
+            }
+            _prefs.value = loadedPrefs
+            _lastCrash.value = SystemMetricsMonitor.readLastCrashReport(ctx)
+            _backups.value = runCatching { BackupManager.listBackups(ctx) }.getOrDefault(emptyList())
+            _keystoreReady.value = runCatching { KeystoreCrypto.isAvailable() }.getOrDefault(false)
+            _engineCapabilities.value = runCatching { BrowserEngineManager.inspectCapabilitiesSafe(ctx) }
+                .getOrDefault(EngineCapabilities())
+
+            val startRef = NexoraApplication.appStartElapsedMs
+            if (startRef > 0L) {
+                metricsMonitor.recordStartupLatency((SystemClock.elapsedRealtime() - startRef).coerceAtLeast(1L))
+            }
+            _metrics.value = metricsMonitor.sample()
+            _bootReady.value = true
+
             while (true) {
+                delay(2500L)
                 _metrics.value = metricsMonitor.sample()
-                delay(2000L)
             }
         }
+    }
+
+    override fun onCleared() {
+        WebsiteQaTester.stopLocalTestServer()
+        super.onCleared()
     }
 
     fun showBanner(msg: String) {
@@ -209,19 +294,64 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     fun setTrackerProtection(v: Boolean) = updatePref { copy(trackerProtection = v) }
     fun setFailClosedProxy(v: Boolean) = updatePref { copy(failClosedProxy = v) }
     fun setBlockThirdPartyCookies(v: Boolean) = updatePref { copy(blockThirdPartyCookies = v) }
+    fun setReducedMotion(v: Boolean) = updatePref { copy(reducedMotion = v) }
 
     private fun updatePref(transform: PrivacyPrefs.() -> PrivacyPrefs) {
         val next = _prefs.value.transform()
         _prefs.value = next
-        viewModelScope.launch {
-            ctx.nexoraPrefs.edit {
-                it[kDarkTheme] = next.darkTheme
-                it[kHttpsOnly] = next.httpsOnly
-                it[kTracker] = next.trackerProtection
-                it[kFailClosed] = next.failClosedProxy
-                it[kBlock3p] = next.blockThirdPartyCookies
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            fallbackPrefs.edit()
+                .putBoolean("dark_theme", next.darkTheme)
+                .putBoolean("https_only", next.httpsOnly)
+                .putBoolean("tracker_protection", next.trackerProtection)
+                .putBoolean("fail_closed_proxy", next.failClosedProxy)
+                .putBoolean("block_3p_cookies", next.blockThirdPartyCookies)
+                .putBoolean("reduced_motion", next.reducedMotion)
+                .apply()
+            runCatching {
+                ctx.nexoraPrefs.edit {
+                    it[kDarkTheme] = next.darkTheme
+                    it[kHttpsOnly] = next.httpsOnly
+                    it[kTracker] = next.trackerProtection
+                    it[kFailClosed] = next.failClosedProxy
+                    it[kBlock3p] = next.blockThirdPartyCookies
+                    it[kReducedMotion] = next.reducedMotion
+                }
             }
         }
+    }
+
+    // ---- Website Request QA Tester ----
+    fun startLocalQaServer() {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            val url = WebsiteQaTester.startLocalTestServer()
+            _localQaUrl.value = url
+            showBanner(if (url.startsWith("http")) "Local QA server live at $url" else url)
+        }
+    }
+
+    fun stopLocalQaServer() {
+        WebsiteQaTester.stopLocalTestServer()
+        _localQaUrl.value = null
+        showBanner("Local QA server stopped")
+    }
+
+    fun runQaHttpTest(rawUrl: String, userAgent: String? = null) {
+        val normalized = normalizeUrl(rawUrl)
+        viewModelScope.launch(safeHandler) {
+            _qaTesting.value = true
+            val res = WebsiteQaTester.runHttpCheck(normalized, userAgent)
+            _qaResults.value = (listOf(res) + _qaResults.value).take(30)
+            _qaTesting.value = false
+            showBanner(
+                if (res.success) "HTTP ${res.statusCode} • ${res.latencyMs}ms"
+                else "Request failed: ${res.error.take(60)}"
+            )
+        }
+    }
+
+    fun clearQaResults() {
+        _qaResults.value = emptyList()
     }
 
     // ---- Profiles ----
@@ -235,7 +365,7 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         if (name.isBlank()) return
         val normalizedUrl = normalizeUrl(homeUrl)
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
             val key = "nx_${UUID.randomUUID().toString().take(8)}"
             val id = db.profileDao().insert(
                 BrowserProfileEntity(
@@ -259,7 +389,7 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateProfile(profile: BrowserProfileEntity) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
             db.profileDao().update(profile.copy(homeUrl = normalizeUrl(profile.homeUrl)))
             logActivity("Profiles", "Updated profile '${profile.name}'", "INFO")
             showBanner("Profile updated")
@@ -267,7 +397,7 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cloneProfile(profile: BrowserProfileEntity) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
             val cloneName = "${profile.name} Copy"
             db.profileDao().insert(
                 profile.copy(
@@ -285,41 +415,41 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteProfile(profile: BrowserProfileEntity) {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             _openProfileIds.value = _openProfileIds.value - profile.id
             if (_focusedProfileId.value == profile.id) _focusedProfileId.value = null
-            db.profileDao().delete(profile)
+            withContext(Dispatchers.IO) { db.profileDao().delete(profile) }
             BrowserEngineManager.clearProfileCookiesAndStorage(profile.webProfileKey)
-            logActivity("Profiles", "Deleted profile '${profile.name}'", "WARN")
+            withContext(Dispatchers.IO) { logActivity("Profiles", "Deleted profile '${profile.name}'", "WARN") }
             showBanner("Deleted '${profile.name}'")
         }
     }
 
     fun launchProfileInWorkspace(profile: BrowserProfileEntity, openAllMode: Boolean = false) {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             val current = _openProfileIds.value.toMutableList()
-            if (!current.contains(profile.id)) {
-                current.add(profile.id)
-            }
+            if (!current.contains(profile.id)) current.add(profile.id)
             _openProfileIds.value = current.take(10)
             _focusedProfileId.value = if (openAllMode) null else profile.id
-            db.profileDao().updateStatus(profile.id, "RUNNING")
+            withContext(Dispatchers.IO) { db.profileDao().updateStatus(profile.id, "RUNNING") }
             applyProxyForProfile(profile)
-            logActivity("Workspace", "Launched '${profile.name}'", "OK")
+            withContext(Dispatchers.IO) { logActivity("Workspace", "Launched '${profile.name}'", "OK") }
         }
     }
 
     fun launchAllProfiles(targetUrl: String? = null) {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             val list = profiles.value.take(10)
             if (list.isEmpty()) {
                 showBanner("Create at least one profile first.")
                 return@launch
             }
-            list.forEach { p ->
-                val url = if (!targetUrl.isNullOrBlank()) normalizeUrl(targetUrl) else p.lastUrl
-                db.profileDao().updateLastUrl(p.id, url)
-                db.profileDao().updateStatus(p.id, "RUNNING")
+            withContext(Dispatchers.IO) {
+                list.forEach { p ->
+                    val url = if (!targetUrl.isNullOrBlank()) normalizeUrl(targetUrl) else p.lastUrl
+                    db.profileDao().updateLastUrl(p.id, url)
+                    db.profileDao().updateStatus(p.id, "RUNNING")
+                }
             }
             _openProfileIds.value = list.map { it.id }
             _focusedProfileId.value = null
@@ -343,20 +473,22 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun stopProfile(profileId: Long) {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             _openProfileIds.value = _openProfileIds.value - profileId
             if (_focusedProfileId.value == profileId) _focusedProfileId.value = null
-            db.profileDao().updateStatus(profileId, "IDLE")
+            withContext(Dispatchers.IO) { db.profileDao().updateStatus(profileId, "IDLE") }
         }
     }
 
     fun suspendLowPrioritySessions() {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             val open = _openProfileIds.value
             val maxSafe = if (_metrics.value.lowMemory) 1 else 2
             if (open.size > maxSafe) {
                 val keep = open.take(maxSafe)
-                open.drop(maxSafe).forEach { id -> db.profileDao().updateStatus(id, "SUSPENDED") }
+                withContext(Dispatchers.IO) {
+                    open.drop(maxSafe).forEach { id -> db.profileDao().updateStatus(id, "SUSPENDED") }
+                }
                 _openProfileIds.value = keep
                 showBanner("Suspended ${open.size - maxSafe} session(s) to save RAM")
             } else {
@@ -369,14 +501,14 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
         val proxy = profile.proxyId?.let { id -> proxies.value.firstOrNull { it.id == id } }
         BrowserEngineManager.applyProxyOverride(proxy, _prefs.value.failClosedProxy) { ok, msg ->
             if (!ok) showBanner(msg)
-            viewModelScope.launch {
+            viewModelScope.launch(Dispatchers.IO + safeHandler) {
                 logActivity("Proxy", msg, if (ok) "OK" else "ERR")
             }
         }
     }
 
     fun recordUrlVisited(profileId: Long, profileName: String, title: String, url: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
             db.profileDao().updateLastUrl(profileId, url)
             db.browserDataDao().insertHistory(
                 HistoryEntryEntity(profileId = profileId, profileName = profileName, title = title.take(80), url = url)
@@ -385,18 +517,18 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addBookmark(profileId: Long?, title: String, url: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
             db.browserDataDao().insertBookmark(BookmarkEntity(profileId = profileId, title = title.ifBlank { url }, url = url))
             showBanner("Bookmark saved")
         }
     }
 
     fun deleteBookmark(bookmark: BookmarkEntity) {
-        viewModelScope.launch { db.browserDataDao().deleteBookmark(bookmark) }
+        viewModelScope.launch(Dispatchers.IO + safeHandler) { db.browserDataDao().deleteBookmark(bookmark) }
     }
 
     fun clearAllBrowserHistory() {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
             db.browserDataDao().clearAllHistory()
             showBanner("Browsing history cleared")
         }
@@ -408,8 +540,8 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Proxies ----
     fun addProxy(label: String, protocol: ProxyProtocol, host: String, port: Int, user: String, pass: String, expiresAt: Long? = null) {
-        viewModelScope.launch {
-            val encrypted = if (pass.isNotEmpty() && keystoreReady) KeystoreCrypto.encrypt(pass) else pass
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            val encrypted = if (pass.isNotEmpty() && _keystoreReady.value) KeystoreCrypto.encrypt(pass) else pass
             db.proxyDao().insert(
                 ProxyEntity(
                     label = label.ifBlank { "$host:$port" },
@@ -432,9 +564,10 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
             showBanner("No valid proxy entries found")
             return
         }
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
             parsed.forEach { p ->
-                val enc = if (!p.password.isNullOrEmpty() && keystoreReady) KeystoreCrypto.encrypt(p.password!!) else p.password.orEmpty()
+                val rawPass = p.password.orEmpty()
+                val enc = if (rawPass.isNotEmpty() && _keystoreReady.value) KeystoreCrypto.encrypt(rawPass) else rawPass
                 db.proxyDao().insert(
                     ProxyEntity(
                         label = p.displayEndpoint(),
@@ -452,18 +585,18 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteProxy(proxy: ProxyEntity) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
             db.proxyDao().delete(proxy)
             showBanner("Proxy removed")
         }
     }
 
     fun testProxy(proxy: ProxyEntity) {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             _testingProxy.value = true
-            db.proxyDao().update(proxy.copy(status = "CHECKING"))
+            withContext(Dispatchers.IO) { db.proxyDao().update(proxy.copy(status = "CHECKING")) }
             val res = ProxyTester.testProxy(proxy, 10L)
-            persistProxyResult(proxy, res)
+            withContext(Dispatchers.IO) { persistProxyResult(proxy, res) }
             _testingProxy.value = false
             showBanner(
                 if (res.live) "LIVE • ${res.externalIp} (${res.countryCode}) • ${res.latencyMs}ms"
@@ -473,7 +606,7 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun testAllProxies() {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             val all = proxies.value
             if (all.isEmpty()) {
                 showBanner("No proxies to test")
@@ -482,10 +615,10 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
             _testingProxy.value = true
             var live = 0
             all.forEach { p ->
-                db.proxyDao().update(p.copy(status = "CHECKING"))
+                withContext(Dispatchers.IO) { db.proxyDao().update(p.copy(status = "CHECKING")) }
                 val res = ProxyTester.testProxy(p, 10L)
                 if (res.live) live++
-                persistProxyResult(p, res)
+                withContext(Dispatchers.IO) { persistProxyResult(p, res) }
             }
             _testingProxy.value = false
             showBanner("Checked ${all.size} proxies • $live LIVE")
@@ -493,7 +626,7 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun checkDirectIp() {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             _testingProxy.value = true
             val res = ProxyTester.checkDirectIp()
             _directIpResult.value = res
@@ -535,7 +668,7 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Automation ----
     fun toggleAutomationTask(task: AutomationTaskEntity, enabled: Boolean) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
             val status = if (enabled) "ACTIVE" else "PAUSED"
             val nextRun = if (enabled) System.currentTimeMillis() + task.intervalMinutes * 60_000L else 0L
             db.automationDao().updateTask(task.copy(enabled = enabled, status = status, nextRunAt = nextRun))
@@ -550,13 +683,17 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun runAutomationNow(task: AutomationTaskEntity) {
-        AutomationScheduler.runOnceNow(ctx, task.id, task.type, task.name, task.retentionCount)
-        showBanner("Running '${task.name}'…")
+        runCatching {
+            AutomationScheduler.runOnceNow(ctx, task.id, task.type, task.name, task.retentionCount)
+            showBanner("Running '${task.name}'…")
+        }.onFailure {
+            showBanner("Could not start job: ${it.message}")
+        }
     }
 
     fun pauseAllAutomation() {
-        viewModelScope.launch {
-            AutomationScheduler.cancelAll(ctx)
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            runCatching { AutomationScheduler.cancelAll(ctx) }
             automationTasks.value.forEach { t ->
                 db.automationDao().updateTask(t.copy(enabled = false, status = "PAUSED"))
             }
@@ -565,7 +702,7 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun createBackupNow() {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
             val file = BackupManager.createEncryptedBackup(ctx, 7)
             _backups.value = BackupManager.listBackups(ctx)
             db.automationDao().insertLog(
@@ -583,13 +720,15 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteBackup(file: File) {
-        file.delete()
-        _backups.value = BackupManager.listBackups(ctx)
-        showBanner("Backup deleted")
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            file.delete()
+            _backups.value = BackupManager.listBackups(ctx)
+            showBanner("Backup deleted")
+        }
     }
 
     fun clearWorkflowLogs() {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
             db.automationDao().clearLogs()
             showBanner("Workflow logs cleared")
         }
@@ -607,7 +746,7 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Extensions ----
     fun toggleExtension(ext: ExtensionEntity, enabled: Boolean) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
             db.extensionDao().setEnabled(ext.id, enabled)
             when (ext.id) {
                 "tracker-shield" -> setTrackerProtection(enabled)
@@ -631,7 +770,7 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Updater ----
     fun checkForUpdates() {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             _updateState.value = UpdateState(checking = true, message = "Checking GitHub Releases…")
             val result = GitHubUpdater.checkLatestRelease(includePreReleases = true)
             _updateState.value = result.fold(
@@ -651,7 +790,7 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun downloadAndVerifyUpdate() {
         val url = _updateState.value.release?.apkDownloadUrl ?: return
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             _updateState.value = _updateState.value.copy(downloading = true, progress = 0f, message = "Downloading APK…")
             val dl = GitHubUpdater.downloadApk(ctx, url) { p ->
                 _updateState.value = _updateState.value.copy(progress = p)
@@ -677,20 +816,15 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun installVerifiedUpdate() {
         val apk = _updateState.value.downloadedApk ?: return
-        GitHubUpdater.launchSystemInstaller(ctx, apk)
+        runCatching { GitHubUpdater.launchSystemInstaller(ctx, apk) }
+            .onFailure { showBanner("Installer error: ${it.message}") }
     }
 
     private suspend fun logActivity(category: String, message: String, level: String) {
-        db.activityDao().insert(ActivityEventEntity(category = category, message = message, level = level))
-    }
-
-    fun normalizeUrl(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return "https://example.com"
-        return when {
-            trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) -> trimmed
-            trimmed.contains('.') && !trimmed.contains(' ') -> "https://$trimmed"
-            else -> "https://duckduckgo.com/?q=${java.net.URLEncoder.encode(trimmed, "UTF-8")}"
+        runCatching {
+            db.activityDao().insert(ActivityEventEntity(category = category, message = message, level = level))
         }
     }
+
+    fun normalizeUrl(raw: String): String = UrlSafety.normalize(raw)
 }

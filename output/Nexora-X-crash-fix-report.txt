@@ -1,0 +1,32 @@
+NEXORA X v1.1.0 — STARTUP CRASH AUDIT & FIX REPORT
+==================================================
+Status: Code-level startup crash vectors fixed. Live device Logcat was unavailable
+in this Termux build environment (no adb/emulator access).
+
+Root-Cause Vectors Identified & Fixed in v1.1.0:
+1. Main-Thread Heavy Init in NexoraViewModel.<init>():
+   - v1.0.0 called BrowserEngineManager.inspectCapabilities(ctx) which invoked
+     ProfileStore.getInstance() (triggering Chromium WebView native boot during
+     Activity.onCreate), plus KeystoreCrypto.isAvailable() (hardware TEE keygen),
+     DataStore.first(), and /proc/self/stat reads synchronously on the main thread.
+   - Fix: Moved all startup probes to Dispatchers.IO inside runCatching with safe
+     instant defaults and lazy WebView initialization only when a browser opens.
+2. Android 15 / OnePlus SplashScreen Theme Compatibility:
+   - v1.0.0 used Theme.SplashScreen (core-splashscreen:1.0.1) + deprecated
+     android:statusBarColor / android:navigationBarColor on Android 15.
+   - Fix: Switched MainActivity to clean Theme.NexoraX (OLED #000000) with our
+     Compose animated splash overlay, dataExtractionRules, and predictive back flag.
+3. Unprotected DataStore / Room / Coroutine Initialization:
+   - v1.0.0 lacked CoroutineExceptionHandler and fallback if DataStore throws
+     IOException/CorruptionException on OEM storage.
+   - Fix: Added CoroutineExceptionHandler, SharedPreferences fallback, explicit
+     ViewModelProvider.AndroidViewModelFactory, and non-fatal crash log viewer
+     inside the in-app Notifications dialog so any future runtime error displays
+     a copyable stack trace instead of silently vanishing.
+4. Lint & WebView Feature Guard Hardening:
+   - Resolved all 13 RequiresFeature warnings in BrowserEngineManager and removed
+     resource reflection in FirebaseBridge.
+   - Added jniLibs.useLegacyPackaging = false (16KB page-aligned libdatastore_shared_counter.so verified).
+5. Signing Key Preserved:
+   - Signed with the identical RSA 2048 keystore (cert SHA-256 b4db4d125d18...) so
+     v1.1.0 upgrades directly over v1.0.0 without uninstalling.

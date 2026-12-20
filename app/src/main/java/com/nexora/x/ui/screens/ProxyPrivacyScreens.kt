@@ -77,6 +77,7 @@ fun ProxyCenterScreen(vm: NexoraViewModel) {
     val testing by vm.testingProxy.collectAsState()
     val directIp by vm.directIpResult.collectAsState()
     val prefs by vm.prefs.collectAsState()
+    val caps by vm.engineCapabilities.collectAsState()
 
     var showAdd by remember { mutableStateOf(false) }
     var showBulk by remember { mutableStateOf(false) }
@@ -144,7 +145,7 @@ fun ProxyCenterScreen(vm: NexoraViewModel) {
                     )
                 }
                 Spacer(Modifier.height(6.dp))
-                Text(vm.engineCapabilities.proxyStatusNote, color = c.warning, fontSize = 10.sp)
+                Text(caps.proxyStatusNote, color = c.warning, fontSize = 10.sp)
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { vm.checkDirectIp() }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.height(32.dp)) {
