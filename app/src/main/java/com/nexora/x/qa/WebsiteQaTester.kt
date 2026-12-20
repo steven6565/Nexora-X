@@ -101,11 +101,20 @@ object WebsiteQaTester {
                     val cookieIn = headers.firstOrNull { it.startsWith("Cookie:", true) } ?: "Cookie: (none)"
                     val body = """
                         <!doctype html><html><head><meta charset="utf-8"><title>Nexora X Local QA Server</title>
-                        <style>body{background:#000;color:#eafff2;font-family:system-ui;padding:18px}code{color:#00ff66}</style></head>
+                        <style>body{background:#000;color:#eafff2;font-family:system-ui;padding:18px}code{color:#00ff66}button,input{padding:8px 12px;border-radius:8px;border:1px solid #00ff66;background:#0a1911;color:#eafff2;margin:4px 0}.spacer{height:900px;border-left:2px dashed #1c3a29;padding-left:12px;margin-top:20px}</style></head>
                         <body><h2>Nexora X Local Loopback QA Server</h2>
                         <p>Path: <code>$path</code></p>
                         <p>$ua</p><p>$cookieIn</p>
                         <p id="js">JS check: pending</p>
+                        <button id="qa-btn" onclick="document.getElementById('btn-out').textContent='Button clicked @ '+Date.now()">QA Test Button</button>
+                        <p id="btn-out">Button state: idle</p>
+                        <form id="qa-form" onsubmit="event.preventDefault();document.getElementById('form-out').textContent='Form submitted: '+document.getElementById('qa-input').value">
+                        <input id="qa-input" placeholder="Test input" value="nexora-ok" />
+                        <button type="submit">Submit QA Form</button></form>
+                        <p id="form-out">Form state: idle</p>
+                        <a href="/ok" id="internal-link" style="color:#00ff66">Internal QA Link (/ok)</a>
+                        <div class="spacer">Scrollable QA region for Scroll Up / Scroll Down testing.</div>
+                        <p>Bottom marker reached.</p>
                         <script>document.getElementById('js').textContent='JS check: executed ('+window.innerWidth+'x'+window.innerHeight+' @ '+window.devicePixelRatio+'x)';</script>
                         </body></html>
                     """.trimIndent()

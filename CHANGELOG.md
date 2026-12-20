@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.3.0-beta.1 — 2026-12-20
+- **Chrome-Style Full-Size Top Tab Bar Workspace (default):** Replaced cramped grid default with one full-size browser pane, horizontally scrollable top tab bar with favicon initial/title/close button, `+` New Tab, tab count badge, tab search, Close All, Restore Previous Session, Full-Screen browsing, and optional Grid Overview toggle (`1×1`–`5+5`).
+- **Lazy Single-Active WebView Rendering & Verified DOM Completion:** Only the active tab keeps a rendering WebView mounted in tabbed mode (cuts RAM drastically); `DomCompletionVerifier` checks real non-empty DOM text and HTTP status < 400 before showing `COMPLETED`.
+- **New Interaction Testing Lab:** Deterministic Scroll Down / Scroll Up, Test Button, Test Form, JS Check, and Refresh workflows on owned/local pages (enhanced built-in `127.0.0.1` loopback test server) guarded by `AdInteractionGuard` (blocks ads, sponsored widgets, and monetization links).
+- **New Website & Ad Integration Debugger:** Live inspection of JS console errors, CSP/iframe warnings, failed network resources, SSL/DNS errors, blocked tracker counts, cookie restriction status, and copyable Diagnostic Report.
+- Bumped `versionCode = 4`, `versionName = "1.3.0"` preserving package ID and signing certificate.
+
 ## v1.2.0-beta.1 — 2026-12-20
 - **Critical Browser Fixes:**
   - Introduced accurate 7-state session lifecycle: `INITIALIZING`, `LOADING`, `CONNECTED`, `COMPLETED`, `TIMEOUT`, `FAILED`, `STOPPED` (never shows completed/live before `onPageFinished`).

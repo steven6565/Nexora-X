@@ -1,1 +1,1 @@
-ec82e823ef13f2f7abf93a11368dea5583bb619eded648a1b237da3f8cd6aaa8  /data/data/com.termux/files/home/.gemini/antigravity-cli/scratch/nexora-x/output/Nexora-X-v1.2.0.apk
+a0417a70dea8d238be98399d5715a7c8eaa56fec456a634326b5efbdfe9b7b32  /data/data/com.termux/files/home/.gemini/antigravity-cli/scratch/nexora-x/output/Nexora-X-v1.3.0.apk

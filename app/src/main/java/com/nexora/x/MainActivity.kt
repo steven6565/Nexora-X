@@ -37,6 +37,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Cookie
@@ -47,8 +49,8 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Http
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
@@ -106,12 +108,14 @@ import com.nexora.x.ui.screens.CompatibilityLabScreen
 import com.nexora.x.ui.screens.CookiesStorageScreen
 import com.nexora.x.ui.screens.DashboardScreen
 import com.nexora.x.ui.screens.ExtensionsScreen
+import com.nexora.x.ui.screens.InteractionLabScreen
 import com.nexora.x.ui.screens.PerformanceScreen
 import com.nexora.x.ui.screens.PrivacyLabScreen
 import com.nexora.x.ui.screens.ProfilesScreen
 import com.nexora.x.ui.screens.ProxyCenterScreen
 import com.nexora.x.ui.screens.SettingsScreen
 import com.nexora.x.ui.screens.TaskManagerScreen
+import com.nexora.x.ui.screens.WebsiteDebuggerScreen
 import com.nexora.x.ui.screens.WebsiteQaScreen
 import com.nexora.x.ui.theme.NexoraTheme
 import com.nexora.x.ui.theme.NexoraXTheme
@@ -124,8 +128,10 @@ private val AllDestinations = listOf(
     NavDestination("dashboard", "Overview", Icons.Outlined.Dashboard),
     NavDestination("profiles", "Profiles", Icons.Outlined.Tab),
     NavDestination("proxies", "Proxies", Icons.Outlined.Public),
-    NavDestination("workspace", "Workspace", Icons.Outlined.GridView),
-    NavDestination("tasks", "Tasks", Icons.Outlined.PlaylistPlay),
+    NavDestination("workspace", "Browser", Icons.Outlined.GridView),
+    NavDestination("tasks", "Tasks", Icons.AutoMirrored.Outlined.PlaylistPlay),
+    NavDestination("interact", "Interact Lab", Icons.Outlined.TouchApp),
+    NavDestination("debugger", "Debugger", Icons.Outlined.BugReport),
     NavDestination("automation", "Automation", Icons.Outlined.AutoAwesome),
     NavDestination("compat", "Compat Lab", Icons.Outlined.Devices),
     NavDestination("qa", "Request QA", Icons.Outlined.Http),
@@ -211,7 +217,7 @@ private fun NexoraAppShell(vm: NexoraViewModel) {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("NEXORA X", color = c.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
-                                StatusPill(text = "v1.2", color = c.accent, dot = false)
+                                StatusPill(text = "v1.3", color = c.accent, dot = false)
                             }
                             Text("OLED Operations Suite", color = c.textMuted, fontSize = 10.sp)
                         }
@@ -380,6 +386,8 @@ private fun NexoraAppShell(vm: NexoraViewModel) {
                             "proxies" -> ProxyCenterScreen(vm)
                             "workspace" -> BrowserWorkspaceScreen(vm, isLandscape) { currentRoute = "profiles" }
                             "tasks" -> TaskManagerScreen(vm) { currentRoute = "workspace" }
+                            "interact" -> InteractionLabScreen(vm)
+                            "debugger" -> WebsiteDebuggerScreen(vm)
                             "automation" -> AutomationLabScreen(vm)
                             "compat" -> CompatibilityLabScreen(vm)
                             "qa" -> WebsiteQaScreen(vm)

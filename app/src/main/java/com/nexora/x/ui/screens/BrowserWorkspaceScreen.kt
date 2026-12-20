@@ -21,7 +21,12 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,6 +53,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloseFullscreen
@@ -55,13 +61,16 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Tab
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material3.Button
@@ -81,13 +90,16 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -100,6 +112,7 @@ import com.nexora.x.browser.BrowserEngineManager
 import com.nexora.x.core.BrowserSessionState
 import com.nexora.x.core.CompatibilityPresets
 import com.nexora.x.core.CountryCatalog
+import com.nexora.x.core.DomCompletionVerifier
 import com.nexora.x.core.RetryPolicy
 import com.nexora.x.core.TrackerBlocklist
 import com.nexora.x.core.UrlSafety
@@ -117,6 +130,10 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
+/**
+ * Nexora X v1.3.0 — Chrome-style full-size tabbed browser workspace (default),
+ * with lazy single-active WebView rendering to prevent OOM crashes and an optional Grid Overview toggle.
+ */
 @Composable
 fun BrowserWorkspaceScreen(
     vm: NexoraViewModel,
@@ -124,6 +141,7 @@ fun BrowserWorkspaceScreen(
     onCreateProfile: () -> Unit
 ) {
     val c = NexoraTheme.colors
+    val haptic = LocalHapticFeedback.current
     val profiles by vm.profiles.collectAsState()
     val proxies by vm.proxies.collectAsState()
     val openIds by vm.openProfileIds.collectAsState()
@@ -135,129 +153,267 @@ fun BrowserWorkspaceScreen(
     val caps by vm.engineCapabilities.collectAsState()
     val presetId by vm.workspacePresetId.collectAsState()
     val syncSignal by vm.syncRefreshSignal.collectAsState()
+    val lastClosed by vm.lastClosedSessionIds.collectAsState()
 
     val darkCssEnabled = extensions.any { it.id == "dark-reader-css" && it.enabled }
     val cleanReaderEnabled = extensions.any { it.id == "cookie-notice-dim" && it.enabled }
     val openProfiles = openIds.mapNotNull { id -> profiles.firstOrNull { it.id == id } }
-    val focusedProfile = focusedId?.let { id -> openProfiles.firstOrNull { it.id == id } }
+
+    var gridOverview by rememberSaveable { mutableStateOf(false) }
+    var fullScreen by rememberSaveable { mutableStateOf(false) }
+    var showTabSearch by rememberSaveable { mutableStateOf(false) }
+    var tabQuery by rememberSaveable { mutableStateOf("") }
+
+    // Default active tab in Chrome-style mode
+    val activeProfile = focusedId?.let { id -> openProfiles.firstOrNull { it.id == id } } ?: openProfiles.firstOrNull()
+    val displayedTabs = if (tabQuery.isBlank()) openProfiles else openProfiles.filter {
+        it.name.contains(tabQuery, true) || it.lastUrl.contains(tabQuery, true)
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(c.bg)) {
-        // Compact Workspace Toolbar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(c.bgAlt)
-                .border(0.6.dp, c.border)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            StatusPill(
-                text = "${openProfiles.size} OPEN",
-                color = if (openProfiles.isNotEmpty()) c.accent else c.textMuted
-            )
-            WorkspaceLayout.entries.forEach { mode ->
-                FilterChip(
-                    selected = focusedProfile == null && layout == mode,
+        // Chrome-style horizontally scrollable TOP TAB BAR
+        if (!fullScreen) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.bgAlt)
+                    .border(0.6.dp, c.border)
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                // Total open tab counter badge
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(c.accentDim)
+                        .border(1.dp, c.borderGlow, RoundedCornerShape(6.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("${openProfiles.size}", color = c.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+
+                // Horizontally scrollable tab chips
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    displayedTabs.forEach { tab ->
+                        val isActive = !gridOverview && activeProfile?.id == tab.id
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (isActive) c.cardElevated else c.card)
+                                .border(
+                                    width = if (isActive) 1.1.dp else 0.7.dp,
+                                    color = if (isActive) c.borderGlow else c.border,
+                                    shape = RoundedCornerShape(9.dp)
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    gridOverview = false
+                                    vm.setFocusedProfile(tab.id)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            // Favicon initial circle
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isActive) c.accent else c.border),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    tab.name.take(1).uppercase(),
+                                    color = if (isActive) Color(0xFF001A09) else c.textPrimary,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                            Text(
+                                text = tab.name,
+                                color = if (isActive) c.textPrimary else c.textSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(
+                                Icons.Outlined.Close,
+                                contentDescription = "Close tab",
+                                tint = c.textMuted,
+                                modifier = Modifier
+                                    .size(13.dp)
+                                    .clickable { vm.stopProfile(tab.id) }
+                            )
+                        }
+                    }
+                }
+
+                // Add New Tab button
+                IconButton(
                     onClick = {
-                        vm.setFocusedProfile(null)
-                        vm.setWorkspaceLayout(mode)
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        gridOverview = false
+                        vm.addNewBrowserTab()
                     },
-                    label = { Text(mode.label, fontSize = 10.sp) }
-                )
-            }
-            if (openProfiles.isNotEmpty()) {
-                FilterChip(
-                    selected = false,
-                    onClick = { vm.triggerSyncRefresh() },
-                    label = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
-                            Spacer(Modifier.width(3.dp))
-                            Text("Sync Refresh", fontSize = 10.sp)
-                        }
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = "New Tab", tint = c.accent, modifier = Modifier.size(19.dp))
+                }
+                IconButton(
+                    onClick = { showTabSearch = !showTabSearch },
+                    modifier = Modifier.size(26.dp)
+                ) {
+                    Icon(Icons.Outlined.Search, contentDescription = "Search tabs", tint = c.textSecondary, modifier = Modifier.size(16.dp))
+                }
+                IconButton(
+                    onClick = { gridOverview = !gridOverview },
+                    modifier = Modifier.size(26.dp)
+                ) {
+                    Icon(
+                        if (gridOverview) Icons.Outlined.Tab else Icons.Outlined.GridView,
+                        contentDescription = "Toggle Grid",
+                        tint = if (gridOverview) c.accent else c.textSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                if (openProfiles.isNotEmpty()) {
+                    IconButton(onClick = { vm.stopAllSessions() }, modifier = Modifier.size(26.dp)) {
+                        Icon(Icons.Outlined.Stop, contentDescription = "Close all tabs", tint = c.danger, modifier = Modifier.size(16.dp))
                     }
-                )
-                FilterChip(
-                    selected = false,
-                    onClick = { vm.stopAllSessions() },
-                    label = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.Stop, contentDescription = null, tint = c.danger, modifier = Modifier.size(13.dp))
-                            Spacer(Modifier.width(3.dp))
-                            Text("Stop All", color = c.danger, fontSize = 10.sp)
-                        }
+                } else if (lastClosed.isNotEmpty()) {
+                    IconButton(onClick = { vm.restoreLastSession() }, modifier = Modifier.size(26.dp)) {
+                        Icon(Icons.Outlined.Restore, contentDescription = "Restore session", tint = c.accent, modifier = Modifier.size(17.dp))
                     }
-                )
+                }
             }
-            if (openProfiles.size > 2) {
-                FilterChip(
-                    selected = false,
-                    onClick = { vm.suspendLowPrioritySessions() },
-                    label = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.Memory, contentDescription = null, modifier = Modifier.size(13.dp))
-                            Spacer(Modifier.width(3.dp))
-                            Text("RAM Guard", fontSize = 10.sp)
-                        }
+
+            AnimatedVisibility(visible = showTabSearch) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(c.card)
+                        .border(0.6.dp, c.border)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.Search, contentDescription = null, tint = c.textMuted, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    BasicTextField(
+                        value = tabQuery,
+                        onValueChange = { tabQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = c.textPrimary, fontSize = 12.sp),
+                        cursorBrush = SolidColor(c.accent),
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (tabQuery.isNotEmpty()) {
+                        Icon(Icons.Outlined.Close, contentDescription = null, tint = c.textMuted, modifier = Modifier.size(15.dp).clickable { tabQuery = "" })
                     }
-                )
+                }
             }
-            if (metrics.lowMemory) {
-                StatusPill(text = "LOW RAM", color = c.danger)
+
+            if (gridOverview) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(c.bgAlt)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    WorkspaceLayout.entries.forEach { mode ->
+                        FilterChip(
+                            selected = layout == mode,
+                            onClick = { vm.setWorkspaceLayout(mode) },
+                            label = { Text(mode.label, fontSize = 10.sp) }
+                        )
+                    }
+                    FilterChip(
+                        selected = false,
+                        onClick = { vm.triggerSyncRefresh() },
+                        label = { Text("Sync Refresh", fontSize = 10.sp) }
+                    )
+                    if (metrics.lowMemory) StatusPill(text = "LOW RAM", color = c.danger)
+                }
             }
         }
 
         if (openProfiles.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
                 NexoraCard(glow = true, padding = 20.dp) {
-                    Text("Multi-Browser Workspace (v1.2)", color = c.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("Chrome-Style Browser Workspace", color = c.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Accurate 7-state lifecycle (INITIALIZING → LOADING → CONNECTED → COMPLETED / TIMEOUT / FAILED / STOPPED), SSL strict protection, exponential backoff retry, and live collapsible diagnostics beneath every tile.",
+                        "One full-size browser visible by default with instant top tab switching, lazy single-tab WebView rendering (low RAM), verified DOM completion checks, and optional Grid Overview.",
                         color = c.textSecondary,
                         fontSize = 12.sp
                     )
                     Spacer(Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (profiles.isNotEmpty()) {
-                            Button(
-                                onClick = { vm.launchAllProfiles() },
-                                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = Color(0xFF001A09))
-                            ) { Text("Open Profiles", fontWeight = FontWeight.Bold) }
+                        Button(
+                            onClick = { vm.addNewBrowserTab() },
+                            colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = Color(0xFF001A09))
+                        ) {
+                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("New Tab", fontWeight = FontWeight.Bold)
                         }
-                        OutlinedButton(onClick = onCreateProfile) { Text("Create Profile") }
+                        if (lastClosed.isNotEmpty()) {
+                            OutlinedButton(onClick = { vm.restoreLastSession() }) { Text("Restore") }
+                        } else if (profiles.isNotEmpty()) {
+                            OutlinedButton(onClick = { vm.launchProfileInWorkspace(profiles.first()) }) { Text("Open Saved") }
+                        } else {
+                            OutlinedButton(onClick = onCreateProfile) { Text("Create Profile") }
+                        }
                     }
                 }
             }
             return
         }
 
-        if (focusedProfile != null) {
-            val proxy = proxies.firstOrNull { it.id == focusedProfile.proxyId }
-            RealBrowserTileV12(
-                profile = focusedProfile,
-                proxyCountryCode = proxy?.countryCode,
-                proxyLabel = proxy?.let { "${it.host}:${it.port}" },
-                proxyBlockedByGuard = prefs.failClosedProxy && proxy != null && proxy.status == "DEAD",
-                httpsOnly = prefs.httpsOnly,
-                trackerProtection = prefs.trackerProtection,
-                blockThirdPartyCookies = prefs.blockThirdPartyCookies,
-                darkCssEnabled = darkCssEnabled,
-                cleanReaderEnabled = cleanReaderEnabled,
-                presetId = presetId,
-                engineName = "${caps.webViewPackage} (${caps.webViewVersion})",
-                multiProfileActive = caps.multiProfileSupported,
-                appRamMb = metrics.appRamMb,
-                syncSignal = syncSignal,
-                expanded = true,
-                compact = false,
-                onToggleExpand = { vm.setFocusedProfile(null) },
-                onClose = { vm.stopProfile(focusedProfile.id) },
-                vm = vm,
-                modifier = Modifier.fillMaxSize().padding(4.dp)
-            )
+        if (!gridOverview && activeProfile != null) {
+            val animMs = if (prefs.reducedMotion) 0 else 150
+            AnimatedContent(
+                targetState = activeProfile.id,
+                transitionSpec = { fadeIn(tween(animMs)) togetherWith fadeOut(tween(animMs)) },
+                label = "activeTab",
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) { tabId ->
+                val tab = openProfiles.firstOrNull { it.id == tabId } ?: activeProfile
+                val proxy = proxies.firstOrNull { it.id == tab.proxyId }
+                VerifiedBrowserPane(
+                    profile = tab,
+                    proxyCountryCode = proxy?.countryCode,
+                    proxyLabel = proxy?.let { "${it.host}:${it.port}" },
+                    proxyBlockedByGuard = prefs.failClosedProxy && proxy != null && proxy.status == "DEAD",
+                    httpsOnly = prefs.httpsOnly,
+                    trackerProtection = prefs.trackerProtection,
+                    blockThirdPartyCookies = prefs.blockThirdPartyCookies,
+                    darkCssEnabled = darkCssEnabled,
+                    cleanReaderEnabled = cleanReaderEnabled,
+                    presetId = presetId,
+                    engineName = "${caps.webViewPackage} (${caps.webViewVersion})",
+                    multiProfileActive = caps.multiProfileSupported,
+                    appRamMb = metrics.appRamMb,
+                    syncSignal = syncSignal,
+                    fullScreen = fullScreen,
+                    compact = false,
+                    onToggleFullScreen = { fullScreen = !fullScreen },
+                    onClose = { vm.stopProfile(tab.id) },
+                    vm = vm,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         } else {
             val visible = openProfiles.take(layout.maxSlots)
             val cols = when (layout) {
@@ -269,17 +425,14 @@ fun BrowserWorkspaceScreen(
             }
             val rows = visible.chunked(cols)
             Column(
-                modifier = Modifier.fillMaxSize().padding(4.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 rows.forEach { rowProfiles ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         rowProfiles.forEach { p ->
                             val proxy = proxies.firstOrNull { it.id == p.proxyId }
-                            RealBrowserTileV12(
+                            VerifiedBrowserPane(
                                 profile = p,
                                 proxyCountryCode = proxy?.countryCode,
                                 proxyLabel = proxy?.let { "${it.host}:${it.port}" },
@@ -294,9 +447,12 @@ fun BrowserWorkspaceScreen(
                                 multiProfileActive = caps.multiProfileSupported,
                                 appRamMb = metrics.appRamMb,
                                 syncSignal = syncSignal,
-                                expanded = false,
+                                fullScreen = false,
                                 compact = cols >= 3,
-                                onToggleExpand = { vm.setFocusedProfile(p.id) },
+                                onToggleFullScreen = {
+                                    gridOverview = false
+                                    vm.setFocusedProfile(p.id)
+                                },
                                 onClose = { vm.stopProfile(p.id) },
                                 vm = vm,
                                 modifier = Modifier.weight(1f).fillMaxHeight()
@@ -309,12 +465,9 @@ fun BrowserWorkspaceScreen(
                                         .weight(1f)
                                         .fillMaxHeight()
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(c.card.copy(alpha = 0.35f))
-                                        .border(0.6.dp, c.border.copy(alpha = 0.4f), RoundedCornerShape(8.dp)),
+                                        .background(c.card.copy(alpha = 0.35f)),
                                     contentAlignment = Alignment.Center
-                                ) {
-                                    Text("Slot", color = c.textMuted, fontSize = 10.sp)
-                                }
+                                ) { Text("Empty", color = c.textMuted, fontSize = 10.sp) }
                             }
                         }
                     }
@@ -326,7 +479,7 @@ fun BrowserWorkspaceScreen(
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun RealBrowserTileV12(
+private fun VerifiedBrowserPane(
     profile: BrowserProfileEntity,
     proxyCountryCode: String?,
     proxyLabel: String?,
@@ -341,9 +494,9 @@ private fun RealBrowserTileV12(
     multiProfileActive: Boolean,
     appRamMb: Float,
     syncSignal: Long,
-    expanded: Boolean,
+    fullScreen: Boolean,
     compact: Boolean,
-    onToggleExpand: () -> Unit,
+    onToggleFullScreen: () -> Unit,
     onClose: () -> Unit,
     vm: NexoraViewModel,
     modifier: Modifier = Modifier
@@ -362,6 +515,7 @@ private fun RealBrowserTileV12(
     var showDiagnostics by remember(profile.id) { mutableStateOf(false) }
 
     var sessionState by remember(profile.id) { mutableStateOf(BrowserSessionState.INITIALIZING) }
+    var hadMainError by remember(profile.id) { mutableStateOf(false) }
     var httpStatusCode by remember(profile.id) { mutableStateOf<Int?>(null) }
     var loadErrorText by remember(profile.id) { mutableStateOf("") }
     var lastLoadMs by remember(profile.id) { mutableLongStateOf(0L) }
@@ -372,35 +526,37 @@ private fun RealBrowserTileV12(
     var webViewRef by remember(profile.id) { mutableStateOf<WebView?>(null) }
     val sessionStartTs = remember(profile.id) { System.currentTimeMillis() }
 
-    // Navigation timeout watchdog (25s) prevents stuck "LOADING" forever
+    // 25s Timeout Watchdog
     LaunchedEffect(sessionState, pageStartMs) {
         if (sessionState == BrowserSessionState.LOADING || sessionState == BrowserSessionState.CONNECTED) {
             delay(25_000L)
             if (sessionState == BrowserSessionState.LOADING || sessionState == BrowserSessionState.CONNECTED) {
+                hadMainError = true
                 sessionState = BrowserSessionState.TIMEOUT
-                loadErrorText = "Navigation exceeded 25s timeout."
+                loadErrorText = "Navigation timed out after 25s."
                 webViewRef?.stopLoading()
+                vm.recordResourceFailure(profile.name, urlText, "ERR_TIMED_OUT (25s watchdog)")
                 vm.recordTileNavigationOutcome(false, urlText)
             }
         }
     }
 
-    // Controlled exponential backoff retry on TIMEOUT
+    // Controlled exponential backoff retry
     LaunchedEffect(sessionState, retryAttempt) {
         if (sessionState == BrowserSessionState.TIMEOUT && !paused && RetryPolicy.shouldRetry(retryAttempt)) {
             val waitMs = RetryPolicy.backoffMillis(retryAttempt)
-            loadErrorText = "Timeout — retrying in ${waitMs / 1000}s (${retryAttempt + 1}/${RetryPolicy.MAX_AUTO_RETRIES})"
             delay(waitMs)
             retryAttempt++
+            hadMainError = false
             sessionState = BrowserSessionState.LOADING
             pageStartMs = System.currentTimeMillis()
             webViewRef?.reload()
         }
     }
 
-    // Synchronized refresh signal from Task Manager / toolbar
     LaunchedEffect(syncSignal) {
         if (syncSignal > 0L && !paused && !proxyBlockedByGuard) {
+            hadMainError = false
             lastRefreshTs = System.currentTimeMillis()
             sessionState = BrowserSessionState.LOADING
             pageStartMs = System.currentTimeMillis()
@@ -420,109 +576,52 @@ private fun RealBrowserTileV12(
 
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(9.dp))
             .background(c.card)
-            .border(1.dp, if (sessionState == BrowserSessionState.COMPLETED) c.borderGlow else c.border, RoundedCornerShape(9.dp))
+            .border(if (compact) 0.8.dp else 0.dp, c.border)
     ) {
-        // Compact header bar with ACCURATE verified status indicator
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(c.bgAlt)
-                .padding(horizontal = 6.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (proxyBlockedByGuard) c.danger else stateColor))
-            Text(
-                text = profile.name,
-                color = c.textPrimary,
-                fontSize = if (compact) 9.sp else 11.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = if (paused) "PAUSED" else sessionState.label,
-                color = if (paused) c.warning else stateColor,
-                fontSize = if (compact) 7.sp else 9.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1
-            )
-            if (!proxyCountryCode.isNullOrBlank()) {
-                Text(CountryCatalog.flagEmoji(proxyCountryCode), fontSize = if (compact) 10.sp else 12.sp)
-            }
-            if (!compact) {
-                Icon(
-                    if (paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
-                    contentDescription = "Pause/Resume",
-                    tint = c.textSecondary,
-                    modifier = Modifier.size(15.dp).clickable {
-                        paused = !paused
-                        if (paused) {
-                            webViewRef?.onPause()
-                            sessionState = BrowserSessionState.STOPPED
-                        } else {
-                            webViewRef?.onResume()
-                            sessionState = BrowserSessionState.LOADING
-                            webViewRef?.reload()
-                        }
-                    }
-                )
-            }
-            Icon(
-                if (expanded) Icons.Outlined.CloseFullscreen else Icons.Outlined.OpenInFull,
-                contentDescription = "Expand",
-                tint = c.accent,
-                modifier = Modifier.size(if (compact) 14.dp else 16.dp).clickable { onToggleExpand() }
-            )
-            Icon(
-                Icons.Outlined.Close,
-                contentDescription = "Close",
-                tint = c.textMuted,
-                modifier = Modifier.size(if (compact) 14.dp else 16.dp).clickable { onClose() }
-            )
-        }
-
-        // Address bar & controls
+        // Redesigned Compact Toolbar
         if (!compact) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(c.cardElevated)
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                IconButton(onClick = { webViewRef?.goBack() }, modifier = Modifier.size(26.dp)) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = c.textSecondary, modifier = Modifier.size(15.dp))
+                IconButton(onClick = { webViewRef?.goBack() }, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = c.textSecondary, modifier = Modifier.size(17.dp))
                 }
-                IconButton(onClick = { webViewRef?.goForward() }, modifier = Modifier.size(26.dp)) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = "Forward", tint = c.textSecondary, modifier = Modifier.size(15.dp))
+                IconButton(onClick = { webViewRef?.goForward() }, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = "Forward", tint = c.textSecondary, modifier = Modifier.size(17.dp))
                 }
                 IconButton(onClick = {
                     retryAttempt = 0
+                    hadMainError = false
                     loadErrorText = ""
                     lastRefreshTs = System.currentTimeMillis()
                     sessionState = BrowserSessionState.LOADING
+                    pageStartMs = System.currentTimeMillis()
                     webViewRef?.reload()
-                }, modifier = Modifier.size(26.dp)) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Reload", tint = c.accent, modifier = Modifier.size(15.dp))
+                }, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Reload", tint = c.accent, modifier = Modifier.size(17.dp))
                 }
-                Box(
+                Row(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(c.bg)
-                        .border(0.8.dp, c.border, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                        .border(0.9.dp, if (sessionState == BrowserSessionState.COMPLETED) c.borderGlow else c.border, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (proxyBlockedByGuard) c.danger else stateColor))
                     BasicTextField(
                         value = urlText,
                         onValueChange = { urlText = it },
                         singleLine = true,
-                        textStyle = TextStyle(color = c.textPrimary, fontSize = 11.sp),
+                        textStyle = TextStyle(color = c.textPrimary, fontSize = 12.sp),
                         cursorBrush = SolidColor(c.accent),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(onGo = {
@@ -532,12 +631,17 @@ private fun RealBrowserTileV12(
                             } else target
                             urlText = safe
                             retryAttempt = 0
+                            hadMainError = false
                             loadErrorText = ""
                             sessionState = BrowserSessionState.LOADING
+                            pageStartMs = System.currentTimeMillis()
                             webViewRef?.loadUrl(safe)
                         }),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.weight(1f)
                     )
+                    if (!proxyCountryCode.isNullOrBlank()) {
+                        Text(CountryCatalog.flagEmoji(proxyCountryCode), fontSize = 11.sp)
+                    }
                 }
                 IconButton(onClick = {
                     desktopMode = !desktopMode
@@ -546,29 +650,27 @@ private fun RealBrowserTileV12(
                         settings.useWideViewPort = desktopMode
                         reload()
                     }
-                }, modifier = Modifier.size(26.dp)) {
-                    Icon(
-                        if (desktopMode) Icons.Outlined.DesktopWindows else Icons.Outlined.Smartphone,
-                        contentDescription = "Mode",
-                        tint = if (desktopMode) c.accent else c.textSecondary,
-                        modifier = Modifier.size(15.dp)
-                    )
+                }, modifier = Modifier.size(28.dp)) {
+                    Icon(if (desktopMode) Icons.Outlined.DesktopWindows else Icons.Outlined.Smartphone, contentDescription = "Mode", tint = if (desktopMode) c.accent else c.textSecondary, modifier = Modifier.size(16.dp))
                 }
-                IconButton(onClick = {
-                    zoomPercent = (zoomPercent + 15).coerceAtMost(200)
-                    webViewRef?.settings?.textZoom = zoomPercent
-                }, modifier = Modifier.size(24.dp)) {
-                    Icon(Icons.Outlined.ZoomIn, contentDescription = "Zoom in", tint = c.textSecondary, modifier = Modifier.size(14.dp))
+                IconButton(onClick = { vm.addBookmark(profile.id, pageTitle, urlText) }, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Outlined.BookmarkAdd, contentDescription = "Bookmark", tint = c.accentSoft, modifier = Modifier.size(16.dp))
                 }
-                IconButton(onClick = {
-                    zoomPercent = (zoomPercent - 15).coerceAtLeast(60)
-                    webViewRef?.settings?.textZoom = zoomPercent
-                }, modifier = Modifier.size(24.dp)) {
-                    Icon(Icons.Outlined.ZoomOut, contentDescription = "Zoom out", tint = c.textSecondary, modifier = Modifier.size(14.dp))
+                IconButton(onClick = onToggleFullScreen, modifier = Modifier.size(28.dp)) {
+                    Icon(if (fullScreen) Icons.Outlined.CloseFullscreen else Icons.Outlined.OpenInFull, contentDescription = "Fullscreen", tint = c.accent, modifier = Modifier.size(16.dp))
                 }
-                IconButton(onClick = { vm.addBookmark(profile.id, pageTitle, urlText) }, modifier = Modifier.size(24.dp)) {
-                    Icon(Icons.Outlined.BookmarkAdd, contentDescription = "Bookmark", tint = c.accentSoft, modifier = Modifier.size(14.dp))
-                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(c.bgAlt).padding(horizontal = 5.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(stateColor))
+                Text(profile.name, color = c.textPrimary, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
+                Text(sessionState.label, color = stateColor, fontSize = 7.sp, fontWeight = FontWeight.Bold)
+                Icon(Icons.Outlined.OpenInFull, contentDescription = "Open", tint = c.accent, modifier = Modifier.size(13.dp).clickable { onToggleFullScreen() })
+                Icon(Icons.Outlined.Close, contentDescription = "Close", tint = c.textMuted, modifier = Modifier.size(13.dp).clickable { onClose() })
             }
         }
 
@@ -577,20 +679,14 @@ private fun RealBrowserTileV12(
                 progress = { loadProgress / 100f },
                 color = stateColor,
                 trackColor = c.bg,
-                modifier = Modifier.fillMaxWidth().height(2.dp)
+                modifier = Modifier.fillMaxWidth().height(2.5.dp)
             )
         }
 
-        // Main viewport area (WebView OR explicit error/blocked recovery card)
+        // Main Browser Viewport
         Box(modifier = Modifier.weight(1f).fillMaxWidth().background(c.bg)) {
             if (proxyBlockedByGuard) {
-                ErrorRecoveryOverlay(
-                    title = "PROXY DEAD — BLOCKED",
-                    detail = "Fail-closed guard prevented direct connection fallback.",
-                    color = c.danger,
-                    compact = compact,
-                    onRetry = null
-                )
+                PaneErrorOverlay("PROXY DEAD — BLOCKED", "Fail-closed guard prevented direct connection fallback.", c.danger, compact, null)
             } else {
                 AndroidView(
                     factory = { context ->
@@ -622,10 +718,7 @@ private fun RealBrowserTileV12(
                                         .setMimeType(mimetype)
                                         .addRequestHeader("User-Agent", userAgent)
                                         .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                                        .setDestinationInExternalPublicDir(
-                                            Environment.DIRECTORY_DOWNLOADS,
-                                            URLUtil.guessFileName(url, contentDisposition, mimetype)
-                                        )
+                                        .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, URLUtil.guessFileName(url, contentDisposition, mimetype))
                                     val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
                                     dm.enqueue(req)
                                     vm.showBanner("Download started")
@@ -643,8 +736,12 @@ private fun RealBrowserTileV12(
                                     if (!title.isNullOrBlank()) pageTitle = title
                                 }
                                 override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
+                                    val text = msg?.message().orEmpty()
                                     if (msg?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                                        vm.metricsMonitor.recordConsoleError(profile.name, msg.message().orEmpty(), msg.lineNumber())
+                                        vm.metricsMonitor.recordConsoleError(profile.name, text, msg.lineNumber())
+                                        if (text.contains("Content Security Policy", true) || text.contains("Refused to", true)) {
+                                            vm.recordResourceFailure(profile.name, urlText, text)
+                                        }
                                     }
                                     return super.onConsoleMessage(msg)
                                 }
@@ -670,6 +767,7 @@ private fun RealBrowserTileV12(
 
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                     pageStartMs = System.currentTimeMillis()
+                                    hadMainError = false
                                     loadErrorText = ""
                                     httpStatusCode = null
                                     sessionState = BrowserSessionState.LOADING
@@ -677,38 +775,47 @@ private fun RealBrowserTileV12(
                                 }
 
                                 override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                                    val code = errorResponse?.statusCode
+                                    val rUrl = request?.url?.toString().orEmpty()
                                     if (request?.isForMainFrame == true) {
-                                        httpStatusCode = errorResponse?.statusCode
-                                        if ((errorResponse?.statusCode ?: 200) >= 400) {
-                                            loadErrorText = "HTTP ${errorResponse?.statusCode}: ${errorResponse?.reasonPhrase}"
+                                        httpStatusCode = code
+                                        if ((code ?: 200) >= 400) {
+                                            hadMainError = true
+                                            loadErrorText = "HTTP $code: ${errorResponse?.reasonPhrase}"
                                         }
+                                    }
+                                    if ((code ?: 200) >= 400) {
+                                        vm.recordResourceFailure(profile.name, rUrl, "HTTP $code", code)
                                     }
                                 }
 
                                 override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                                    val desc = error?.description?.toString().orEmpty().ifBlank { "Network error" }
+                                    val rUrl = request?.url?.toString().orEmpty()
+                                    vm.recordResourceFailure(profile.name, rUrl, desc)
                                     if (request?.isForMainFrame == true) {
-                                        val desc = error?.description?.toString().orEmpty()
-                                        sessionState = if (desc.contains("TIMED_OUT", true)) {
-                                            BrowserSessionState.TIMEOUT
-                                        } else {
-                                            BrowserSessionState.FAILED
-                                        }
-                                        loadErrorText = desc.ifBlank { "Network error" }
+                                        hadMainError = true
+                                        sessionState = if (desc.contains("TIMED_OUT", true)) BrowserSessionState.TIMEOUT else BrowserSessionState.FAILED
+                                        loadErrorText = desc
                                         vm.recordTileNavigationOutcome(false, urlText)
                                     }
                                 }
 
                                 override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
-                                    // Never ignore SSL errors
                                     handler?.cancel()
+                                    hadMainError = true
+                                    val reason = "SSL certificate error (${error?.primaryError ?: "rejected"})"
                                     sessionState = BrowserSessionState.FAILED
-                                    loadErrorText = "SSL certificate rejected (${error?.primaryError ?: "error"})"
+                                    loadErrorText = reason
+                                    vm.recordResourceFailure(profile.name, urlText, reason)
                                     vm.recordTileNavigationOutcome(false, urlText)
                                 }
 
                                 override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                                    hadMainError = true
                                     sessionState = BrowserSessionState.FAILED
-                                    loadErrorText = "Renderer stopped — tap Retry to recover."
+                                    loadErrorText = "WebView renderer stopped — tap Retry to recover."
+                                    vm.recordResourceFailure(profile.name, urlText, loadErrorText)
                                     return true
                                 }
 
@@ -720,13 +827,23 @@ private fun RealBrowserTileV12(
                                         urlText = url
                                         vm.recordUrlVisited(profile.id, profile.name, pageTitle, url)
                                     }
-                                    if (sessionState != BrowserSessionState.FAILED && sessionState != BrowserSessionState.TIMEOUT) {
-                                        sessionState = BrowserSessionState.COMPLETED
-                                        retryAttempt = 0
-                                        if (httpStatusCode == null) httpStatusCode = 200
-                                        vm.recordTileNavigationOutcome(true, urlText)
+
+                                    // Verify REAL DOM text rendered before reporting COMPLETED!
+                                    view?.evaluateJavascript("(document.body ? (document.body.innerText||'').trim().length : 0)") { lenRaw ->
+                                        val len = lenRaw?.trim()?.toIntOrNull() ?: 0
+                                        val ok = DomCompletionVerifier.isVerifiedComplete(httpStatusCode, hadMainError, len)
+                                        if (ok) {
+                                            sessionState = BrowserSessionState.COMPLETED
+                                            retryAttempt = 0
+                                            if (httpStatusCode == null) httpStatusCode = 200
+                                            vm.recordTileNavigationOutcome(true, urlText)
+                                        } else if (sessionState != BrowserSessionState.TIMEOUT) {
+                                            sessionState = BrowserSessionState.FAILED
+                                            if (loadErrorText.isBlank()) loadErrorText = "Blank page detected (0 rendered text bytes)"
+                                            vm.recordTileNavigationOutcome(false, urlText)
+                                        }
                                     }
-                                    // Collect real live JS diagnostics
+
                                     view?.evaluateJavascript(PrivacyDiagnostics.WEB_DIAGNOSTIC_JS) { raw ->
                                         runCatching {
                                             val unquoted = JsonParser.parseString(raw).asString
@@ -735,42 +852,34 @@ private fun RealBrowserTileV12(
                                         }
                                     }
                                     if (darkCssEnabled) {
-                                        view?.evaluateJavascript(
-                                            "(function(){var s=document.createElement('style');s.innerHTML='html{filter:invert(0.92) hue-rotate(180deg)!important;} img,video{filter:invert(1) hue-rotate(180deg)!important;}';document.head.appendChild(s);})();",
-                                            null
-                                        )
+                                        view?.evaluateJavascript("(function(){var s=document.createElement('style');s.innerHTML='html{filter:invert(0.92) hue-rotate(180deg)!important;} img,video{filter:invert(1) hue-rotate(180deg)!important;}';document.head.appendChild(s);})();", null)
                                     }
                                     if (cleanReaderEnabled) {
-                                        view?.evaluateJavascript(
-                                            "(function(){var s=document.createElement('style');s.innerHTML='[class*=cookie],[id*=cookie],[class*=consent]{display:none!important;}';document.head.appendChild(s);})();",
-                                            null
-                                        )
+                                        view?.evaluateJavascript("(function(){var s=document.createElement('style');s.innerHTML='[class*=cookie],[id*=cookie],[class*=consent]{display:none!important;}';document.head.appendChild(s);})();", null)
                                     }
                                 }
                             }
 
                             val initial = vm.normalizeUrl(profile.lastUrl.ifBlank { profile.homeUrl })
-                            val safeInit = if (httpsOnly && !UrlSafety.isLocalhost(initial) && initial.startsWith("http://", true)) {
-                                "https://" + initial.substring(7)
-                            } else initial
+                            val safeInit = if (httpsOnly && !UrlSafety.isLocalhost(initial) && initial.startsWith("http://", true)) "https://" + initial.substring(7) else initial
                             sessionState = BrowserSessionState.LOADING
                             pageStartMs = System.currentTimeMillis()
                             loadUrl(safeInit)
                             webViewRef = this
                         }
                     },
-                    modifier = Modifier.fillMaxSize().clickable { if (!expanded) onToggleExpand() }
+                    modifier = Modifier.fillMaxSize()
                 )
 
-                // Visible recovery overlay on TIMEOUT / FAILED (prevents blank screen!)
                 if (sessionState == BrowserSessionState.FAILED || sessionState == BrowserSessionState.TIMEOUT) {
-                    ErrorRecoveryOverlay(
+                    PaneErrorOverlay(
                         title = sessionState.label,
                         detail = loadErrorText.ifBlank { "Unable to load page." },
                         color = if (sessionState == BrowserSessionState.TIMEOUT) c.warning else c.danger,
                         compact = compact,
                         onRetry = {
                             retryAttempt = 0
+                            hadMainError = false
                             loadErrorText = ""
                             sessionState = BrowserSessionState.LOADING
                             pageStartMs = System.currentTimeMillis()
@@ -781,75 +890,80 @@ private fun RealBrowserTileV12(
             }
         }
 
-        // Collapsible Live Diagnostics Panel directly beneath every browser tile
-        if (!compact) {
+        // Expandable Live Diagnostics Bar beneath the currently active browser
+        if (!compact && !fullScreen) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(c.bgAlt)
                     .border(0.6.dp, c.border)
                     .clickable { showDiagnostics = !showDiagnostics }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    "Live Diagnostics • ${profile.webProfileKey} • ${if (lastLoadMs > 0) "${lastLoadMs}ms" else "—"}",
-                    color = c.accentSoft,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Icon(
-                    if (showDiagnostics) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    contentDescription = "Toggle diagnostics",
-                    tint = c.accent,
-                    modifier = Modifier.size(16.dp)
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                    StatusPill(text = sessionState.label, color = stateColor)
+                    Text(
+                        "${profile.webProfileKey} • HTTP ${httpStatusCode ?: "—"} • ${if (lastLoadMs > 0) "${lastLoadMs}ms" else "—"}",
+                        color = c.textSecondary,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(
+                        if (paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                        contentDescription = "Pause/Resume",
+                        tint = c.textSecondary,
+                        modifier = Modifier.size(16.dp).clickable {
+                            paused = !paused
+                            if (paused) { webViewRef?.onPause(); sessionState = BrowserSessionState.STOPPED }
+                            else { webViewRef?.onResume(); sessionState = BrowserSessionState.LOADING; webViewRef?.reload() }
+                        }
+                    )
+                    Icon(Icons.Outlined.ZoomOut, contentDescription = "Zoom out", tint = c.textSecondary, modifier = Modifier.size(16.dp).clickable {
+                        zoomPercent = (zoomPercent - 15).coerceAtLeast(60); webViewRef?.settings?.textZoom = zoomPercent
+                    })
+                    Icon(Icons.Outlined.ZoomIn, contentDescription = "Zoom in", tint = c.textSecondary, modifier = Modifier.size(16.dp).clickable {
+                        zoomPercent = (zoomPercent + 15).coerceAtMost(200); webViewRef?.settings?.textZoom = zoomPercent
+                    })
+                    Icon(if (showDiagnostics) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = "Diagnostics", tint = c.accent, modifier = Modifier.size(18.dp))
+                }
             }
             AnimatedVisibility(visible = showDiagnostics) {
                 val durSec = ((System.currentTimeMillis() - sessionStartTs) / 1000L)
-                val tz = TimeZone.getDefault().id
-                val lang = Locale.getDefault().toLanguageTag()
                 val diagLines = listOf(
                     "Session ID" to profile.webProfileKey,
-                    "Preset (selected)" to "${preset.label} (${preset.widthDp}×${preset.heightDp})",
                     "Actual Engine" to engineName,
                     "User-Agent" to (diagSnapshot["userAgent"] ?: "Loading…"),
+                    "Compatibility Preset" to "${preset.label} (${preset.widthDp}×${preset.heightDp})",
                     "OS" to "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
-                    "Viewport / DPR" to "${diagSnapshot["screen"] ?: "—"} • DPR preset ${preset.pixelRatio}x",
+                    "Viewport / DPR" to "${diagSnapshot["screen"] ?: "—"} • Preset DPR ${preset.pixelRatio}x",
                     "Canvas Hash" to (diagSnapshot["canvas"] ?: "Pending"),
                     "WebGL" to "${diagSnapshot["webglVendor"] ?: "—"} / ${diagSnapshot["webglRenderer"] ?: "—"}",
-                    "Timezone / Lang" to "$tz • $lang",
-                    "Status / HTTP" to "${sessionState.label} • HTTP ${httpStatusCode ?: "—"}",
-                    "Load / App RAM" to "${lastLoadMs}ms • ${String.format(Locale.US, "%.1f MB", appRamMb)}",
+                    "Timezone / Lang" to "${TimeZone.getDefault().id} • ${Locale.getDefault().toLanguageTag()}",
+                    "Connection / HTTP" to "${sessionState.label} • HTTP ${httpStatusCode ?: "—"}",
+                    "Load Time / Session" to "${lastLoadMs}ms • ${durSec}s",
+                    "Last Refresh / RAM" to "${if (lastRefreshTs > 0) timeFmt.format(Date(lastRefreshTs)) else "Initial"} • ${String.format(Locale.US, "%.1f MB", appRamMb)}",
                     "Cookie Isolation" to if (multiProfileActive) "ProfileStore isolated" else "Shared fallback",
-                    "Proxy" to (proxyLabel ?: "Direct Local"),
-                    "Last Refresh / Dur" to "${if (lastRefreshTs > 0) timeFmt.format(Date(lastRefreshTs)) else "Initial"} • ${durSec}s"
+                    "Proxy" to (proxyLabel ?: "Direct Local")
                 )
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(c.bg)
-                        .padding(8.dp)
-                        .verticalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth().background(c.bg).padding(8.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     diagLines.forEach { (k, v) ->
-                        Text("$k: $v", color = c.textSecondary, fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text("$k: $v", color = c.textSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     Spacer(Modifier.height(4.dp))
-                    OutlinedButton(
-                        onClick = {
-                            val txt = diagLines.joinToString("\n") { "${it.first}: ${it.second}" }
-                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("Nexora X Tile Diagnostics", txt))
-                            vm.showBanner("Tile diagnostics copied")
-                        },
-                        modifier = Modifier.height(28.dp)
-                    ) {
+                    OutlinedButton(onClick = {
+                        val txt = diagLines.joinToString("\n") { "${it.first}: ${it.second}" }
+                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Nexora X Diagnostics", txt))
+                        vm.showBanner("Diagnostics copied")
+                    }, modifier = Modifier.height(30.dp)) {
                         Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Copy Diagnostics", fontSize = 10.sp)
@@ -861,42 +975,28 @@ private fun RealBrowserTileV12(
 
     DisposableEffect(profile.id) {
         onDispose {
-            webViewRef?.apply {
-                stopLoading()
-                destroy()
-            }
+            webViewRef?.apply { stopLoading(); destroy() }
             webViewRef = null
         }
     }
 }
 
 @Composable
-private fun ErrorRecoveryOverlay(
-    title: String,
-    detail: String,
-    color: Color,
-    compact: Boolean,
-    onRetry: (() -> Unit)?
-) {
+private fun PaneErrorOverlay(title: String, detail: String, color: Color, compact: Boolean, onRetry: (() -> Unit)?) {
     val c = NexoraTheme.colors
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(c.bg.copy(alpha = 0.94f))
-            .padding(10.dp),
+        modifier = Modifier.fillMaxSize().background(c.bg.copy(alpha = 0.94f)).padding(12.dp),
         contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(title, color = color, fontSize = if (compact) 9.sp else 13.sp, fontWeight = FontWeight.Bold)
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, color = color, fontSize = if (compact) 10.sp else 14.sp, fontWeight = FontWeight.Bold)
             Text(detail, color = c.textMuted, fontSize = if (compact) 8.sp else 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
             if (onRetry != null) {
                 Button(
                     onClick = onRetry,
                     colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = Color(0xFF001A09)),
-                    modifier = Modifier.height(if (compact) 26.dp else 32.dp)
-                ) {
-                    Text("Retry", fontSize = if (compact) 9.sp else 11.sp, fontWeight = FontWeight.Bold)
-                }
+                    modifier = Modifier.height(if (compact) 26.dp else 34.dp)
+                ) { Text("Retry", fontSize = if (compact) 9.sp else 12.sp, fontWeight = FontWeight.Bold) }
             }
         }
     }

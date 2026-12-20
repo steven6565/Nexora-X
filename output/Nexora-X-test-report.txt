@@ -1,18 +1,19 @@
-NEXORA X v1.2.0 — AUTOMATED TEST & VERIFICATION REPORT
+NEXORA X v1.3.0 — AUTOMATED TEST & VERIFICATION REPORT
 ======================================================
 Executed Tests (PASS):
-- :core:test             -> 12 passed, 0 failed, 0 errors, 0 skipped
+- :core:test             -> 14 passed, 0 failed, 0 errors, 0 skipped
   - com.nexora.x.core.BrowserLifecycleTests: 3 tests, 0 failures, 0 errors
   - com.nexora.x.core.CompatibilityAndUrlTests: 3 tests, 0 failures, 0 errors
   - com.nexora.x.core.CoreUnitTests: 6 tests, 0 failures, 0 errors
+  - com.nexora.x.core.QaGuardsTests: 2 tests, 0 failures, 0 errors
 - :app:testDebugUnitTest -> 2 passed, 0 failed, 0 errors, 0 skipped
   - com.nexora.x.StartupAndQaUnitTests: 2 tests, 0 failures, 0 errors
 - :app:lintDebug         -> 0 error(s), 31 warning(s)
-- :app:assembleDebug     -> SUCCESS (versionCode=3, versionName=1.2.0, package=com.nexora.x)
+- :app:assembleDebug     -> SUCCESS (0 compiler warnings, versionCode=4, versionName=1.3.0)
 - apksigner verify       -> VERIFIED (APK Signature Scheme v2, preserved cert b4db4d125d18a0b80c3f4a9e032798eb6cfb524afbec02272d394a611b3ddd30)
 
 NOT EXECUTED (No Android emulator/adb in Termux runtime):
-- Multi-tab live WebView rendering & rotation on physical Android 15 device
-- Simultaneous refresh rate-limiting against live network pages in emulator
-- Upgrade-in-place install over v1.1.0 on physical device
-Note: GitHub Actions API 34 emulator workflow is included at .github/workflows/emulator-test.yml.
+- Interactive Chrome-style tab switching, scrolling & session restore on physical Android 15 device
+- Live DOM/WebView interaction checks against physical Android WebView
+- Upgrade-in-place over v1.2.0 on physical device
+Note: Automated API 34 emulator CI workflow included at .github/workflows/emulator-test.yml.

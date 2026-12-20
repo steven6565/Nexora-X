@@ -103,6 +103,14 @@ data class TaskRuntimeState(
     val statusLabel: String = "IDLE"
 )
 
+data class ResourceFailureEntry(
+    val source: String,
+    val url: String,
+    val reason: String,
+    val statusCode: Int? = null,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
 class NexoraViewModel(app: Application) : AndroidViewModel(app) {
 
     private val ctx: Context = app.applicationContext
@@ -251,6 +259,16 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     private val _savedTargetUrl = MutableStateFlow("https://example.com")
     val savedTargetUrl: StateFlow<String> = _savedTargetUrl.asStateFlow()
 
+    // v1.3.0: Chrome-style session restore & Website/Ad Debugger logs
+    private val _lastClosedSessionIds = MutableStateFlow<List<Long>>(emptyList())
+    val lastClosedSessionIds: StateFlow<List<Long>> = _lastClosedSessionIds.asStateFlow()
+
+    private val _resourceFailures = MutableStateFlow<List<ResourceFailureEntry>>(emptyList())
+    val resourceFailures: StateFlow<List<ResourceFailureEntry>> = _resourceFailures.asStateFlow()
+
+    private val _cspWarnings = MutableStateFlow<List<String>>(emptyList())
+    val cspWarnings: StateFlow<List<String>> = _cspWarnings.asStateFlow()
+
     private var taskJob: Job? = null
 
     val healthScore: StateFlow<HealthScoreResult> = combine(
@@ -349,14 +367,76 @@ class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     fun stopAllSessions() {
         viewModelScope.launch(safeHandler) {
             val open = _openProfileIds.value
+            if (open.isNotEmpty()) _lastClosedSessionIds.value = open
             _openProfileIds.value = emptyList()
             _focusedProfileId.value = null
             withContext(Dispatchers.IO) {
                 open.forEach { id -> db.profileDao().updateStatus(id, "STOPPED") }
             }
             stopTaskRun()
-            showBanner("All browser sessions stopped")
+            showBanner("All browser tabs closed (tap Restore to reopen)")
         }
+    }
+
+    fun addNewBrowserTab(url: String = _savedTargetUrl.value) {
+        viewModelScope.launch(safeHandler) {
+            val normalized = normalizeUrl(url)
+            val idx = profiles.value.size + 1
+            val entity = BrowserProfileEntity(
+                name = "Tab $idx",
+                webProfileKey = "nx_tab_${UUID.randomUUID().toString().take(8)}",
+                groupName = "Tabs",
+                homeUrl = normalized,
+                lastUrl = normalized,
+                status = "RUNNING"
+            )
+            val id = withContext(Dispatchers.IO) { db.profileDao().insert(entity) }
+            val next = (_openProfileIds.value + id).distinct().take(15)
+            _openProfileIds.value = next
+            _focusedProfileId.value = id
+            showBanner("Opened new tab #$idx")
+        }
+    }
+
+    fun restoreLastSession() {
+        val last = _lastClosedSessionIds.value
+        if (last.isEmpty()) {
+            showBanner("No closed session to restore")
+            return
+        }
+        viewModelScope.launch(safeHandler) {
+            val existingIds = profiles.value.map { it.id }.toSet()
+            val valid = last.filter { it in existingIds }
+            if (valid.isEmpty()) {
+                showBanner("Previous tabs no longer exist")
+                return@launch
+            }
+            _openProfileIds.value = valid
+            _focusedProfileId.value = valid.firstOrNull()
+            withContext(Dispatchers.IO) {
+                valid.forEach { db.profileDao().updateStatus(it, "RUNNING") }
+            }
+            showBanner("Restored ${valid.size} tab(s)")
+        }
+    }
+
+    fun recordResourceFailure(source: String, url: String, reason: String, statusCode: Int? = null) {
+        val entry = ResourceFailureEntry(source, url.take(200), reason.take(180), statusCode)
+        _resourceFailures.value = (listOf(entry) + _resourceFailures.value).take(60)
+        if (reason.contains("Content Security Policy", true) ||
+            reason.contains("iframe", true) ||
+            reason.contains("Refused to", true) ||
+            reason.contains("mixed content", true)
+        ) {
+            _cspWarnings.value = (listOf("[$source] $reason") + _cspWarnings.value).take(40)
+        }
+    }
+
+    fun clearDebuggerLogs() {
+        _resourceFailures.value = emptyList()
+        _cspWarnings.value = emptyList()
+        metricsMonitor.clearConsoleErrors()
+        showBanner("Debugger logs cleared")
     }
 
     fun recordTileNavigationOutcome(success: Boolean, url: String) {
