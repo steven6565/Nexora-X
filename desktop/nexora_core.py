@@ -2,6 +2,7 @@
 """Nexora X Desktop v1.3.0 — Core Engine (SQLite, Proxy Tester, Tiling, Local QA Server)."""
 from __future__ import annotations
 
+import contextlib
 import http.server
 import json
 import os
@@ -233,10 +234,18 @@ class NexoraDatabase:
         self._lock = threading.Lock()
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextlib.contextmanager
+    def _connect(self):
         conn = sqlite3.connect(str(self.db_path), timeout=10)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as c:
